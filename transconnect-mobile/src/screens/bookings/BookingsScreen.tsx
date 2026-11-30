@@ -21,11 +21,7 @@ const BookingCard = React.memo(({ booking, onPress, onTransfer, onPayNow, getSta
   const isUnpaid = !booking.payment || booking.payment.status !== 'COMPLETED';
   
   return (
-    <TouchableOpacity
-      key={booking.id}
-      style={styles.bookingCard}
-      onPress={() => onPress(booking)}
-    >
+    <View key={booking.id} style={styles.bookingCard}>
       <View style={styles.bookingHeader}>
         <Text style={styles.ticketNumber}>#{booking.id.slice(0, 8)}</Text>
         <View style={[
@@ -92,7 +88,7 @@ const BookingCard = React.memo(({ booking, onPress, onTransfer, onPayNow, getSta
             <Text style={styles.viewTicketText}>View Ticket</Text>
           </TouchableOpacity>
         )}
-        {(booking.status === 'CONFIRMED' || booking.status === 'PENDING') && !isUnpaid && (
+        {booking.status === 'CONFIRMED' && new Date(booking.travelDate) >= new Date() && (
           <TouchableOpacity 
             style={styles.transferButton}
             onPress={() => onTransfer(booking)}
@@ -101,11 +97,11 @@ const BookingCard = React.memo(({ booking, onPress, onTransfer, onPayNow, getSta
             <Text style={styles.transferButtonText}>Transfer</Text>
           </TouchableOpacity>
         )}
-        <TouchableOpacity style={styles.detailsButton}>
+        <TouchableOpacity style={styles.detailsButton} onPress={() => onPress(booking)}>
           <Ionicons name="chevron-forward" size={16} color="#6B7280" />
         </TouchableOpacity>
       </View>
-    </TouchableOpacity>
+    </View>
   );
 });
 

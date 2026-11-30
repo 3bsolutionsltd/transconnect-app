@@ -8,7 +8,12 @@
 import { Request, Response } from 'express';
 import { prisma } from '../index';
 import { TransferStatus, BookingStatus, UserRole } from '@prisma/client';
-import { calculatePriceDifference, checkSeatAvailability } from '../services/transferService';
+import {
+  calculatePriceDifference,
+  checkSeatAvailability,
+  TransferServiceClassSnapshot,
+  TransferValidationError,
+} from '../services/transferService';
 
 /**
  * Request a booking transfer
@@ -20,20 +25,11 @@ export const requestTransfer = async (req: Request, res: Response) => {
     const userId = (req as any).user?.id;
     
     const {
-      toRouteId,
-      toTravelDate,
       toSeatNumber,
+      toServiceClassId,
       reason,
       reasonText,
     } = req.body;
-
-    // Validate required fields
-    if (!toRouteId || !toTravelDate) {
-      return res.status(400).json({
-        success: false,
-        message: 'Target route and travel date are required',
-      });
-    }
 
     // Find the booking
     const booking = await prisma.booking.findUnique({
@@ -76,6 +72,23 @@ export const requestTransfer = async (req: Request, res: Response) => {
       });
     }
 
+    const toRouteId = req.body.toRouteId || req.body.targetRouteId || booking.routeId;
+    const requestedTravelDate = req.body.toTravelDate || req.body.targetTravelDate || booking.travelDate;
+    if (typeof toRouteId !== 'string' || (toServiceClassId != null && typeof toServiceClassId !== 'string')) {
+      return res.status(400).json({
+        success: false,
+        message: 'Target route and service class selections are invalid',
+      });
+    }
+
+    const targetDate = new Date(requestedTravelDate);
+    if (Number.isNaN(targetDate.getTime())) {
+      return res.status(400).json({
+        success: false,
+        message: 'A valid target travel date is required',
+      });
+    }
+
     // Check for pending transfers
     const pendingTransfer = await prisma.bookingTransfer.findFirst({
       where: {
@@ -111,7 +124,6 @@ export const requestTransfer = async (req: Request, res: Response) => {
     }
 
     // Check if target travel date is valid
-    const targetDate = new Date(toTravelDate);
     if (targetDate < now) {
       return res.status(400).json({
         success: false,
@@ -120,25 +132,40 @@ export const requestTransfer = async (req: Request, res: Response) => {
     }
 
     // Check seat availability on target route/date
+    const targetSeatNumber = String(toSeatNumber || booking.seatNumber);
     const seatAvailable = await checkSeatAvailability(
       toRouteId,
       targetDate,
-      toSeatNumber || booking.seatNumber
+      targetSeatNumber,
+      booking.id
     );
 
-    if (!seatAvailable && toSeatNumber) {
+    if (!seatAvailable) {
       return res.status(400).json({
         success: false,
-        message: `Seat ${toSeatNumber} is not available on the selected date`,
+        message: `Seat ${targetSeatNumber} is not available on the selected date`,
       });
     }
 
     // Calculate price difference
-    const { priceDifference, newAmount } = await calculatePriceDifference(
-      booking,
-      toRoute,
-      targetDate
-    );
+    let priceDifference: number;
+    let newAmount: number;
+    let serviceClass: TransferServiceClassSnapshot;
+    try {
+      ({ priceDifference, newAmount, serviceClass } = await calculatePriceDifference(
+        booking,
+        toRoute,
+        targetDate,
+        toServiceClassId,
+        targetSeatNumber
+      ));
+    } catch (error) {
+      if (!(error instanceof TransferValidationError)) throw error;
+      return res.status(400).json({
+        success: false,
+        message: error instanceof Error ? error.message : 'Invalid service class selection',
+      });
+    }
 
     // Create transfer request
     const transfer = await prisma.bookingTransfer.create({
@@ -150,10 +177,13 @@ export const requestTransfer = async (req: Request, res: Response) => {
         fromTravelDate: booking.travelDate,
         toTravelDate: targetDate,
         fromSeatNumber: booking.seatNumber,
-        toSeatNumber: toSeatNumber || null,
+        toSeatNumber: targetSeatNumber,
         originalAmount: booking.totalAmount,
         newAmount,
         priceDifference,
+        toServiceClassId: serviceClass.id,
+        toServiceClassName: serviceClass.name,
+        toServiceClassFare: serviceClass.fare,
         reason: reason || 'OTHER',
         reasonText,
         status: TransferStatus.PENDING,

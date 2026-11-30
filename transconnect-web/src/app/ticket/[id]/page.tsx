@@ -18,6 +18,8 @@ interface TicketInfo {
   seatNumber: string;
   travelDate: string;
   totalAmount: number;
+  serviceClassName?: string | null;
+  serviceClassFare?: number | null;
   boardingStop?: string;
   alightingStop?: string;
   route: { origin: string; destination: string; departureTime: string };
@@ -206,6 +208,21 @@ export default function PublicTicketPage() {
                   <p className="text-sm font-semibold text-[#14263f]">{ticket.route.departureTime}</p>
                 </div>
               </div>
+
+              {ticket.serviceClassName && (
+                <div className="flex items-start gap-2">
+                  <Bus className="h-4 w-4 text-[#8ca4c4] mt-0.5" />
+                  <div>
+                    <p className="text-xs text-[#8ca4c4]">Service Class</p>
+                    <p className="text-sm font-semibold text-[#14263f]">
+                      {ticket.serviceClassName}
+                      {ticket.serviceClassFare != null
+                        ? ` · UGX ${Number(ticket.serviceClassFare).toLocaleString()}`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
             {ticket.qrCode && (

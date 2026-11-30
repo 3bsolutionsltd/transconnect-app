@@ -44,6 +44,11 @@ jest.mock('../../src/services/multi-provider-sms.service', () => ({
         success: true,
         provider: 'mock-sms',
       }),
+      sendOTPWithFallback: jest.fn().mockResolvedValue({
+        success: true,
+        provider: 'mock-sms',
+        channel: 'sms',
+      }),
     }),
   },
 }));

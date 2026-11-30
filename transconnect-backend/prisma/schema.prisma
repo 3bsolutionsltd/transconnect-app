@@ -198,6 +198,7 @@ model Route {
   distance        Float // in kilometers
   duration        Int // in minutes
   price           Float
+  serviceClass    String   @default("Standard") @map("service_class")
   departureTime   String // Time format: "HH:MM"
   operatorId      String
   busId           String
@@ -214,12 +215,45 @@ model Route {
   bookings       Booking[]
   stops          RouteStop[]
   segments       RouteSegment[] // NEW: Segment-based pricing
+  serviceClasses RouteServiceClass[]
+  serviceClassSeats RouteServiceClassSeat[]
   transfersFrom  BookingTransfer[]    @relation("TransferFromRoute")
   transfersTo    BookingTransfer[]    @relation("TransferToRoute")
   seatHistoryOld BookingSeatHistory[] @relation("HistoryOldRoute")
   seatHistoryNew BookingSeatHistory[] @relation("HistoryNewRoute")
 
   @@map("routes")
+}
+
+model RouteServiceClass {
+  id            String   @id @default(cuid())
+  routeId       String   @map("route_id")
+  name          String
+  fullRouteFare Float    @map("full_route_fare")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  route    Route                    @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  seats    RouteServiceClassSeat[]
+  bookings Booking[]
+
+  @@unique([routeId, name])
+  @@index([routeId])
+  @@map("route_service_classes")
+}
+
+model RouteServiceClassSeat {
+  id             String @id @default(cuid())
+  routeId        String @map("route_id")
+  serviceClassId String @map("service_class_id")
+  seatNumber     String @map("seat_number")
+
+  route        Route             @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  serviceClass RouteServiceClass @relation(fields: [serviceClassId], references: [id], onDelete: Cascade)
+
+  @@unique([routeId, seatNumber])
+  @@index([serviceClassId])
+  @@map("route_service_class_seats")
 }
 
 // NEW: Route segments for stopover-based pricing
@@ -294,6 +328,9 @@ model Booking {
   status        BookingStatus @default(PENDING)
   qrCode        String
   totalAmount   Float
+  serviceClassId   String? @map("service_class_id")
+  serviceClassName String? @map("service_class_name")
+  serviceClassFare Float?  @map("service_class_fare")
   boardingStop  String? // Origin or intermediate stop name
   alightingStop String? // Destination or intermediate stop name  
   actualPrice   Float? // Price based on distance between stops
@@ -303,6 +340,7 @@ model Booking {
   // Relations
   user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   route        Route                @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  serviceClass RouteServiceClass?   @relation(fields: [serviceClassId], references: [id], onDelete: SetNull)
   payment      Payment?
   verification Verification?
   transfers    BookingTransfer[]    @relation("OriginalBooking")
@@ -395,6 +433,9 @@ model BookingTransfer {
   originalAmount  Float // Original booking amount
   newAmount       Float // New booking amount (if route/date changes)
   priceDifference Float // Difference (positive = customer pays more, negative = refund)
+  toServiceClassId   String? @map("to_service_class_id")
+  toServiceClassName String? @map("to_service_class_name")
+  toServiceClassFare Float?  @map("to_service_class_fare")
 
   // Request details
   reason     TransferReason @default(OTHER)

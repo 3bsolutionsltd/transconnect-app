@@ -203,6 +203,9 @@ export const routesApi = {
 export const bookingsApi = {
   createBooking: (bookingData: any) =>
     apiClient.post('/bookings', bookingData),
+
+  getSeatAvailability: (routeId: string, travelDate: string) =>
+    apiClient.get(`/bookings/route/${routeId}/seats`, { params: { travelDate } }),
   
   getBookings: () =>
     apiClient.get('/bookings/my-bookings'),
@@ -235,10 +238,12 @@ export const paymentsApi = {
 // Booking Transfers API
 export const transfersApi = {
   requestTransfer: (bookingId: string, transferData: {
-    targetTravelDate?: string;
-    targetRouteId?: string;
+    toTravelDate: string;
+    toRouteId: string;
+    toSeatNumber: string;
+    toServiceClassId?: string;
     reason: 'SCHEDULE_CONFLICT' | 'EMERGENCY' | 'PERSONAL_PREFERENCE' | 'PRICE_DIFFERENCE' | 'OTHER';
-    reasonDetails?: string;
+    reasonText?: string;
   }) =>
     apiClient.post(`/bookings/${bookingId}/transfers`, transferData),
 

@@ -8,6 +8,7 @@ import { ArrowLeft, MapPin, Clock, Route, Bus, Calendar, CheckCircle } from 'luc
 import Link from 'next/link';
 import { Section, Container, Heading, StyledCard, StyledButton, Badge } from '@/components/styled';
 import OperatorLogoBadge from '@/components/branding/OperatorLogoBadge';
+import { resolveServiceClasses } from '@/lib/routeServiceClassPricing';
 
 export default function RoutePage({ params }: { params: { id: string } }) {
   const { id } = params;
@@ -20,6 +21,9 @@ export default function RoutePage({ params }: { params: { id: string } }) {
   const searchParams = useSearchParams();
   const operatorSlug = searchParams.get('operatorSlug');
   const returnTo = operatorSlug ? `/operator/${encodeURIComponent(operatorSlug)}` : undefined;
+  const serviceClasses = route
+    ? resolveServiceClasses(route.serviceClasses, route)
+    : [];
 
   useEffect(() => {
     async function load() {
@@ -234,6 +238,7 @@ export default function RoutePage({ params }: { params: { id: string } }) {
               selectedSeats={selectedSeats}
               maxSeats={4}
               onSelect={(seats) => setSelectedSeats(seats)}
+              serviceClasses={serviceClasses}
             />
           </StyledCard>
 
@@ -244,6 +249,7 @@ export default function RoutePage({ params }: { params: { id: string } }) {
                 routeId={route.id}
                 price={route.price}
                 selectedSeats={selectedSeats}
+                serviceClasses={serviceClasses}
                 defaultTravelDate={travelDate}
                 onSuccess={() => router.push('/profile')}
                 returnTo={returnTo}

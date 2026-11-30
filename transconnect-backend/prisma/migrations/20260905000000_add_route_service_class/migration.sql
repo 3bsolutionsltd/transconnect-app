@@ -1,0 +1,1 @@
+ALTER TABLE "routes" ADD COLUMN "service_class" TEXT NOT NULL DEFAULT 'Standard';

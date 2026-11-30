@@ -23,7 +23,7 @@ import { format } from 'date-fns';
 type PaymentMethod = 'pesapal' | 'cash';
 
 export default function PaymentScreen({ route, navigation }: any) {
-  const { route: routeData, passengers, searchParams, selectedSeats, totalAmount, isRetry, booking: existingBooking } = route.params;
+  const { route: routeData, passengers, searchParams, selectedSeats, seatClassIds, totalAmount, isRetry, booking: existingBooking } = route.params;
   const { user } = useAuth();
   
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>('cash');
@@ -131,6 +131,7 @@ export default function PaymentScreen({ route, navigation }: any) {
         const bookingData = {
           routeId: routeData.id,
           seatNumbers: selectedSeats,
+          seatClassIds,
           travelDate,
           passengers: passengerData,
           boardingStop: searchParams.from,
@@ -175,6 +176,7 @@ export default function PaymentScreen({ route, navigation }: any) {
         bookingId: createdBooking.id,
         method: methodMap[selectedMethod],
         phoneNumber: phoneNumber ? phoneNumber.replace(/\s/g, '') : undefined,
+        totalAmount,
       };
 
       // Call payment API
@@ -200,7 +202,7 @@ export default function PaymentScreen({ route, navigation }: any) {
 
         // Send payment success notification
         await notificationService.sendPaymentSuccess(
-          routeData.price * selectedSeats.length,
+          totalAmount,
           paymentResponse.data.payment?.reference || paymentResponse.data.paymentReference
         );
 

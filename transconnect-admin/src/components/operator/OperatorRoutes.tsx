@@ -8,6 +8,10 @@ import {
   Plus,
   X
 } from 'lucide-react';
+import RouteServiceClassEditor, {
+  buildServiceClassPayload,
+  RouteServiceClassDraft,
+} from '../RouteServiceClassEditor';
 
 const OperatorRoutes = () => {
   const [routes, setRoutes] = useState<any[]>([]);
@@ -27,6 +31,9 @@ const OperatorRoutes = () => {
     busId: '',
     segmentPrices: [] as string[]
   });
+  const [serviceClassDrafts, setServiceClassDrafts] = useState<RouteServiceClassDraft[]>([
+    { name: 'Standard', fullRouteFare: '', seats: 'all' },
+  ]);
 
   const journeyLocations = () => [
     routeForm.origin.trim(),
@@ -154,6 +161,16 @@ const OperatorRoutes = () => {
     try {
       const token = localStorage.getItem('admin_token');
       const via = routeForm.via ? routeForm.via.split(',').map(s => s.trim()).filter(s => s) : [];
+      const selectedBus = buses.find((bus) => bus.id === routeForm.busId);
+      if (!selectedBus) {
+        throw new Error('Select a bus before configuring service classes.');
+      }
+      const serviceClasses = buildServiceClassPayload(
+        serviceClassDrafts,
+        Number(selectedBus.capacity),
+        Number(routeForm.price)
+      );
+      const defaultClass = serviceClasses[0];
 
       const response = await fetch(`${API_BASE_URL}/operator-management/routes`, {
         method: 'POST',
@@ -167,7 +184,9 @@ const OperatorRoutes = () => {
           via,
           distance: parseFloat(routeForm.distance),
           duration: parseInt(routeForm.duration),
-          price: parseFloat(routeForm.price),
+          price: defaultClass.fullRouteFare,
+          serviceClass: defaultClass.name,
+          serviceClasses,
           departureTime: routeForm.departureTime,
           busId: routeForm.busId
         })
@@ -222,6 +241,7 @@ const OperatorRoutes = () => {
           busId: '',
           segmentPrices: []
         });
+        setServiceClassDrafts([{ name: 'Standard', fullRouteFare: '', seats: 'all' }]);
         loadRoutes();
       } else {
         const error = await response.json();
@@ -229,7 +249,7 @@ const OperatorRoutes = () => {
       }
     } catch (error) {
       console.error('Error creating route:', error);
-      alert('Failed to create route. Please try again.');
+      alert(error instanceof Error ? error.message : 'Failed to create route. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -357,7 +377,10 @@ const OperatorRoutes = () => {
                   <div className="flex items-center justify-between mb-3">
                     <div>
                       <h4 className="font-medium text-gray-900">Segment fares</h4>
-                      <p className="text-xs text-gray-600">Set the fare for each boarding-to-destination leg.</p>
+                      <p className="text-xs text-gray-600">
+                        Enter the base-class fare for each leg. The total should match the base route fare;
+                        other class fares are currently scaled proportionally.
+                      </p>
                     </div>
                     <span className="text-xs text-gray-600">
                       Total: UGX {routeForm.segmentPrices.reduce((sum, value) => sum + (Number(value) || 0), 0).toLocaleString()}
@@ -416,7 +439,7 @@ const OperatorRoutes = () => {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Price (UGX) <span className="text-red-500">*</span>
+                    Base route fare (UGX) <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="number"
@@ -426,8 +449,16 @@ const OperatorRoutes = () => {
                     className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-green-500 focus:border-transparent"
                     placeholder="15000"
                   />
+                  <p className="text-xs text-gray-500 mt-1">
+                    Operator-set full-route fare for the base/default class.
+                  </p>
                 </div>
               </div>
+
+              <RouteServiceClassEditor
+                drafts={serviceClassDrafts}
+                onChange={setServiceClassDrafts}
+              />
 
               <div className="grid grid-cols-2 gap-4">
                 <div>

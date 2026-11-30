@@ -7,6 +7,15 @@
 
 import { prisma } from '../lib/prisma';
 import { Booking, Route, Payment, PaymentMethod, PaymentStatus } from '@prisma/client';
+import { calculateClassFare } from './routeServiceClass.service';
+
+export interface TransferServiceClassSnapshot {
+  id: string | null;
+  name: string | null;
+  fare: number | null;
+}
+
+export class TransferValidationError extends Error {}
 
 /**
  * Check if a seat is available on a specific route and date
@@ -14,7 +23,8 @@ import { Booking, Route, Payment, PaymentMethod, PaymentStatus } from '@prisma/c
 export const checkSeatAvailability = async (
   routeId: string,
   travelDate: Date,
-  seatNumber: string
+  seatNumber: string,
+  excludeBookingId?: string
 ): Promise<boolean> => {
   try {
     // Check if seat is already booked for this route and date
@@ -23,6 +33,7 @@ export const checkSeatAvailability = async (
         routeId,
         travelDate,
         seatNumber,
+        ...(excludeBookingId ? { id: { not: excludeBookingId } } : {}),
         status: {
           in: ['PENDING', 'CONFIRMED'], // Exclude CANCELLED
         },
@@ -42,8 +53,14 @@ export const checkSeatAvailability = async (
 export const calculatePriceDifference = async (
   booking: Booking & { route: Route },
   toRoute: Route,
-  toTravelDate: Date
-): Promise<{ priceDifference: number; newAmount: number }> => {
+  toTravelDate: Date,
+  toServiceClassId?: string | null,
+  toSeatNumber?: string | null
+): Promise<{
+  priceDifference: number;
+  newAmount: number;
+  serviceClass: TransferServiceClassSnapshot;
+}> => {
   try {
     // Start with base route price
     let newAmount = toRoute.price;
@@ -86,13 +103,47 @@ export const calculatePriceDifference = async (
       }
     }
 
+    const serviceClasses = await prisma.routeServiceClass.findMany({
+      where: { routeId: toRoute.id },
+      include: { seats: true },
+    });
+    const targetClass = toServiceClassId
+      ? serviceClasses.find((serviceClass) => serviceClass.id === toServiceClassId)
+      : serviceClasses.find(
+          (serviceClass) =>
+            serviceClass.name.toLocaleLowerCase() ===
+            String(booking.serviceClassName || toRoute.serviceClass || 'Standard').trim().toLocaleLowerCase()
+        ) || (serviceClasses.length === 1 ? serviceClasses[0] : undefined);
+
+    if (serviceClasses.length > 0 && !targetClass) {
+      throw new TransferValidationError('Select an available service class for the transfer');
+    }
+
+    if (targetClass && toSeatNumber && !targetClass.seats.some((seat) => seat.seatNumber === toSeatNumber)) {
+      throw new TransferValidationError(`Seat ${toSeatNumber} is not assigned to the selected service class`);
+    }
+
+    const serviceClass: TransferServiceClassSnapshot = targetClass
+      ? {
+          id: targetClass.id,
+          name: targetClass.name,
+          fare: calculateClassFare(newAmount, toRoute.price, targetClass.fullRouteFare),
+        }
+      : {
+          id: null,
+          name: toRoute.serviceClass || booking.serviceClassName || 'Standard',
+          fare: newAmount,
+        };
+    newAmount = serviceClass.fare ?? newAmount;
     const priceDifference = newAmount - booking.totalAmount;
 
     return {
       priceDifference: Math.round(priceDifference * 100) / 100, // Round to 2 decimals
       newAmount: Math.round(newAmount * 100) / 100,
+      serviceClass,
     };
   } catch (error) {
+    if (error instanceof TransferValidationError) throw error;
     console.error('Error calculating price difference:', error);
     throw new Error('Failed to calculate price difference');
   }
@@ -108,7 +159,8 @@ export const executeTransfer = async (
   toSeatNumber: string,
   newAmount: number,
   changedBy: string,
-  transferId: string
+  transferId: string,
+  serviceClass?: TransferServiceClassSnapshot
 ): Promise<void> => {
   try {
     // Get current booking
@@ -118,6 +170,19 @@ export const executeTransfer = async (
 
     if (!booking) {
       throw new Error('Booking not found');
+    }
+
+    if (serviceClass?.id) {
+      const seatAssignment = await prisma.routeServiceClassSeat.findFirst({
+        where: {
+          routeId: toRouteId,
+          serviceClassId: serviceClass.id,
+          seatNumber: toSeatNumber,
+        },
+      });
+      if (!seatAssignment) {
+        throw new TransferValidationError(`Seat ${toSeatNumber} is not assigned to the selected service class`);
+      }
     }
 
     // Create seat history record before updating
@@ -146,6 +211,11 @@ export const executeTransfer = async (
         seatNumber: toSeatNumber,
         totalAmount: newAmount,
         actualPrice: newAmount, // Update actual price too
+        ...(serviceClass ? {
+          serviceClassId: serviceClass.id,
+          serviceClassName: serviceClass.name,
+          serviceClassFare: newAmount,
+        } : {}),
         updatedAt: new Date(),
       },
     });

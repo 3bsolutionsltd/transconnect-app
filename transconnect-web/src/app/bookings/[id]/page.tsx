@@ -16,6 +16,8 @@ interface BookingDetails {
   travelDate: string;
   seatNumber: string;
   totalAmount: number;
+  serviceClassName?: string | null;
+  serviceClassFare?: number | null;
   bookingDate: string;
   qrCode?: string;
   route: {
@@ -261,6 +263,17 @@ export default function BookingDetailsPage() {
                     </span>
                   </div>
                   <div className="py-2 flex justify-between"><span className="text-[#8ca4c4]">Seat Number</span><span className="font-semibold text-[#214c86]">{booking.seatNumber}</span></div>
+                  {booking.serviceClassName && (
+                    <div className="py-2 flex justify-between">
+                      <span className="text-[#8ca4c4]">Service Class</span>
+                      <span className="font-semibold text-[#14263f]">
+                        {booking.serviceClassName}
+                        {booking.serviceClassFare != null
+                          ? ` · UGX ${Number(booking.serviceClassFare).toLocaleString()}`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
                   <div className="py-2 flex justify-between"><span className="text-[#8ca4c4]">Passenger</span><span className="font-semibold text-[#14263f]">{booking.user.firstName} {booking.user.lastName}</span></div>
                 </div>
               </div>

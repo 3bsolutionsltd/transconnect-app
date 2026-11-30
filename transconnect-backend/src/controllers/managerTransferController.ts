@@ -13,6 +13,8 @@ import {
   executeTransfer,
   processRefund,
   createPaymentForDifference,
+  TransferServiceClassSnapshot,
+  TransferValidationError,
 } from '../services/transferService';
 
 /**
@@ -220,7 +222,8 @@ export const reviewTransfer = async (req: Request, res: Response) => {
     const seatAvailable = await checkSeatAvailability(
       transfer.toRouteId,
       transfer.toTravelDate,
-      finalSeatNumber
+      finalSeatNumber,
+      transfer.bookingId
     );
 
     if (!seatAvailable) {
@@ -279,7 +282,14 @@ export const reviewTransfer = async (req: Request, res: Response) => {
       finalSeatNumber,
       transfer.newAmount,
       reviewerId!,
-      transfer.id
+      transfer.id,
+      transfer.toServiceClassId || transfer.toServiceClassName
+        ? {
+            id: transfer.toServiceClassId,
+            name: transfer.toServiceClassName,
+            fare: transfer.toServiceClassFare,
+          } satisfies TransferServiceClassSnapshot
+        : undefined
     );
 
     // Update transfer status to COMPLETED
@@ -314,6 +324,12 @@ export const reviewTransfer = async (req: Request, res: Response) => {
     });
   } catch (error) {
     console.error('Error reviewing transfer:', error);
+    if (error instanceof TransferValidationError) {
+      return res.status(400).json({
+        success: false,
+        message: error.message,
+      });
+    }
     return res.status(500).json({
       success: false,
       message: 'Failed to review transfer request',

@@ -10,6 +10,10 @@ import {
   ToggleRight,
   Search
 } from 'lucide-react';
+import RouteServiceClassEditor, {
+  buildServiceClassPayload,
+  RouteServiceClassDraft,
+} from './RouteServiceClassEditor';
 
 interface Route {
   id: string;
@@ -19,6 +23,12 @@ interface Route {
   distance: number;
   duration: number;
   price: number;
+  serviceClass?: string;
+  serviceClasses?: Array<{
+    name: string;
+    fullRouteFare: number;
+    seats?: Array<{ seatNumber: string }>;
+  }>;
   departureTime: string;
   active: boolean;
   operator: {
@@ -53,6 +63,10 @@ const RouteManagement: React.FC = () => {
     busId: '',
     active: true
   });
+  const [serviceClassDrafts, setServiceClassDrafts] = useState<RouteServiceClassDraft[]>([
+    { name: 'Standard', fullRouteFare: '', seats: 'all' },
+  ]);
+  const [formError, setFormError] = useState('');
 
   const API_BASE_URL = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace(/\/api\/?$/, '') + '/api';
 
@@ -140,6 +154,18 @@ const RouteManagement: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      setFormError('');
+      const selectedBus = buses.find((bus) => bus.id === formData.busId);
+      if (!selectedBus) {
+        setFormError('Select a bus before configuring service classes.');
+        return;
+      }
+      const serviceClasses = buildServiceClassPayload(
+        serviceClassDrafts,
+        Number(selectedBus.capacity),
+        Number(formData.price)
+      );
+      const defaultClass = serviceClasses[0];
       const token = localStorage.getItem('admin_token');
       const url = editingRoute 
         ? `${API_BASE_URL}/routes/${editingRoute.id}`
@@ -157,7 +183,9 @@ const RouteManagement: React.FC = () => {
           ...formData,
           distance: parseFloat(formData.distance),
           duration: parseInt(formData.duration),
-          price: parseFloat(formData.price)
+          price: defaultClass.fullRouteFare,
+          serviceClass: defaultClass.name,
+          serviceClasses
         })
       });
 
@@ -166,9 +194,12 @@ const RouteManagement: React.FC = () => {
         resetForm();
         setShowAddModal(false);
         setEditingRoute(null);
+      } else {
+        const result = await response.json();
+        setFormError(result.error || 'Failed to save route.');
       }
     } catch (error) {
-      console.error('Error saving route:', error);
+      setFormError(error instanceof Error ? error.message : 'Failed to save route.');
     }
   };
 
@@ -225,6 +256,8 @@ const RouteManagement: React.FC = () => {
       busId: '',
       active: true
     });
+    setServiceClassDrafts([{ name: 'Standard', fullRouteFare: '', seats: 'all' }]);
+    setFormError('');
   };
 
   const startEdit = (route: Route) => {
@@ -241,6 +274,20 @@ const RouteManagement: React.FC = () => {
       busId: route.bus.id,
       active: route.active
     });
+    setServiceClassDrafts(
+      route.serviceClasses?.length
+        ? route.serviceClasses.map((serviceClass) => ({
+            name: serviceClass.name,
+            fullRouteFare: String(serviceClass.fullRouteFare),
+            seats: serviceClass.seats?.map((seat) => seat.seatNumber).join(', ') || '',
+          }))
+        : [{
+            name: route.serviceClass || 'Standard',
+            fullRouteFare: String(route.price),
+            seats: 'all',
+          }]
+    );
+    setFormError('');
     setShowAddModal(true);
   };
 
@@ -410,6 +457,7 @@ const RouteManagement: React.FC = () => {
                   </td>
                   <td className="px-6 py-4">
                     <div className="font-semibold text-green-600">
+                      <div className="text-xs font-medium text-gray-500">{route.serviceClass || 'Standard'}</div>
                       UGX {route.price.toLocaleString()}
                     </div>
                   </td>
@@ -571,7 +619,7 @@ const RouteManagement: React.FC = () => {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Price (UGX)
+                    Base route fare (UGX)
                   </label>
                   <input
                     type="number"
@@ -580,6 +628,9 @@ const RouteManagement: React.FC = () => {
                     className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                     required
                   />
+                  <p className="text-xs text-gray-500 mt-1">
+                    Operator-set full-route fare for the base/default class.
+                  </p>
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -594,6 +645,11 @@ const RouteManagement: React.FC = () => {
                   />
                 </div>
               </div>
+
+              <RouteServiceClassEditor
+                drafts={serviceClassDrafts}
+                onChange={setServiceClassDrafts}
+              />
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
@@ -650,6 +706,12 @@ const RouteManagement: React.FC = () => {
                   Route is active
                 </label>
               </div>
+
+              {formError && (
+                <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                  {formError}
+                </div>
+              )}
 
               <div className="flex justify-end space-x-3 pt-4">
                 <button

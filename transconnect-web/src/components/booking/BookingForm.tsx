@@ -6,6 +6,10 @@ import { createBooking } from '../../lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useNotificationService } from '@/lib/notificationService';
 import StopSelector from './StopSelector';
+import {
+  calculateServiceClassFare,
+  RouteServiceClassOption,
+} from '@/lib/routeServiceClassPricing';
 
 type Props = {
   routeId: string;
@@ -17,9 +21,21 @@ type Props = {
   routeOrigin?: string;
   routeDestination?: string;
   routeDepartureTime?: string;
+  serviceClasses?: RouteServiceClassOption[];
 };
 
-export default function BookingForm({ routeId, price, selectedSeats = [], defaultTravelDate, onSuccess, returnTo, routeOrigin, routeDestination, routeDepartureTime }: Props) {
+export default function BookingForm({
+  routeId,
+  price,
+  selectedSeats = [],
+  defaultTravelDate,
+  onSuccess,
+  returnTo,
+  routeOrigin,
+  routeDestination,
+  routeDepartureTime,
+  serviceClasses = [],
+}: Props) {
   const [travelDate, setTravelDate] = useState(defaultTravelDate || '');
   const [passengerDetails, setPassengerDetails] = useState<Array<{name: string, phone: string}>>([]);
   const [loading, setLoading] = useState(false);
@@ -34,6 +50,19 @@ export default function BookingForm({ routeId, price, selectedSeats = [], defaul
   const { user, isAuthenticated } = useAuth();
   const notificationService = useNotificationService();
   const router = useRouter();
+  const baseSegmentFare = boardingStop && alightingStop
+    ? dynamicPrice
+    : boardingStop || alightingStop ? 0 : price;
+
+  const getServiceClassForSeat = (seatNumber: string) =>
+    serviceClasses.find((serviceClass) => serviceClass.seatNumbers.includes(seatNumber));
+
+  const getSeatFare = (seatNumber: string) => {
+    const serviceClass = getServiceClassForSeat(seatNumber);
+    return serviceClass
+      ? calculateServiceClassFare(baseSegmentFare, price, serviceClass.fullRouteFare)
+      : baseSegmentFare;
+  };
 
   // Initialize passenger details when seats change
   React.useEffect(() => {
@@ -53,8 +82,7 @@ export default function BookingForm({ routeId, price, selectedSeats = [], defaul
   }, [defaultTravelDate, travelDate]);
 
   const calculateTotal = () => {
-    const effectivePrice = dynamicPrice > 0 ? dynamicPrice : price;
-    return selectedSeats.length * effectivePrice;
+    return selectedSeats.reduce((total, seatNumber) => total + getSeatFare(seatNumber), 0);
   };
 
   const handleStopsSelected = useCallback((boarding: string, alighting: string, calculatedPrice: number) => {
@@ -77,6 +105,14 @@ export default function BookingForm({ routeId, price, selectedSeats = [], defaul
 
     if (selectedSeats.length === 0 || !travelDate) {
       return 'Please select at least one seat and choose your travel date';
+    }
+
+    if (Boolean(boardingStop) !== Boolean(alightingStop)) {
+      return 'Please select both a boarding point and a destination point';
+    }
+
+    if (boardingStop && alightingStop && dynamicPrice <= 0) {
+      return 'The fare for this journey is not available yet. Please try selecting the journey again.';
     }
 
     for (let i = 0; i < selectedSeats.length; i++) {
@@ -111,10 +147,18 @@ export default function BookingForm({ routeId, price, selectedSeats = [], defaul
     setLoading(true);
     try {
       const passengers = buildPassengers();
+      const seatClassIds: Record<string, string> = {};
+      for (const seatNumber of selectedSeats) {
+        const serviceClass = getServiceClassForSeat(seatNumber);
+        if (serviceClass?.id) {
+          seatClassIds[seatNumber] = serviceClass.id;
+        }
+      }
 
       const payload = {
         routeId,
         seatNumbers: selectedSeats,
+        seatClassIds,
         travelDate,
         passengers,
         ...(boardingStop && alightingStop && {
@@ -139,10 +183,9 @@ export default function BookingForm({ routeId, price, selectedSeats = [], defaul
       if (onSuccess) onSuccess(result);
       
         // Use the summary data for payment page (includes totalAmount and route info)
-        const effectivePrice = dynamicPrice > 0 ? dynamicPrice : price;
         const bookingForPayment = {
           id: bookingId,
-          totalAmount: result.summary?.totalAmount || (selectedSeats.length * effectivePrice),
+          totalAmount: result.summary?.totalAmount || calculateTotal(),
           route: {
             origin: boardingStop || routeOrigin || 'Origin',
             destination: alightingStop || routeDestination || 'Destination',
@@ -152,9 +195,11 @@ export default function BookingForm({ routeId, price, selectedSeats = [], defaul
           seatNumber: selectedSeats.join(', '),
           passengers: passengers.map((p, i) => ({
             name: `${p.firstName} ${p.lastName}`.trim(),
-            seatNumber: selectedSeats[i]
+            seatNumber: selectedSeats[i],
+            serviceClass: getServiceClassForSeat(selectedSeats[i])?.name || 'Standard',
+            price: getSeatFare(selectedSeats[i]),
           })),
-          pricePerSeat: effectivePrice,
+          pricePerSeat: calculateTotal() / selectedSeats.length,
           boardingStop: boardingStop,
           alightingStop: alightingStop,
           qrCode: primaryBooking?.qrCode || null
@@ -254,7 +299,7 @@ export default function BookingForm({ routeId, price, selectedSeats = [], defaul
             <div className="flex flex-wrap gap-2">
               {selectedSeats.map((seat, index) => (
                 <span key={seat} className="bg-blue-100 text-blue-800 px-3 py-1 rounded-full text-sm font-medium">
-                  #{index + 1}: Seat {seat}
+                  #{index + 1}: Seat {seat} · {getServiceClassForSeat(seat)?.name || 'Standard'}
                 </span>
               ))}
             </div>
@@ -272,7 +317,7 @@ export default function BookingForm({ routeId, price, selectedSeats = [], defaul
               <div key={seat} className="bg-white border border-gray-200 rounded-lg p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h5 className="text-sm font-medium text-gray-700">
-                    Passenger {index + 1} - Seat {seat}
+                    Passenger {index + 1} - Seat {seat} · {getServiceClassForSeat(seat)?.name || 'Standard'}
                   </h5>
                   {index === 0 && (
                     <span className="text-xs text-blue-600 bg-blue-50 px-2 py-1 rounded-full">
@@ -332,13 +377,13 @@ export default function BookingForm({ routeId, price, selectedSeats = [], defaul
               {selectedSeats.map((seat, index) => (
                 <div key={seat} className="flex justify-between items-center text-sm">
                   <span className="text-gray-600">
-                    Seat {seat} - {passengerDetails[index]?.name || 'Passenger ' + (index + 1)}
+                    Seat {seat} · {getServiceClassForSeat(seat)?.name || 'Standard'} - {passengerDetails[index]?.name || 'Passenger ' + (index + 1)}
                   </span>
                   <span className="font-medium">
-                    UGX {(dynamicPrice > 0 ? dynamicPrice : price).toLocaleString()}
-                    {dynamicPrice > 0 && dynamicPrice !== price && (
+                    UGX {getSeatFare(seat).toLocaleString()}
+                    {getSeatFare(seat) !== price && (
                       <span className="text-green-600 text-xs ml-1">
-                        (Full route: UGX {price.toLocaleString()})
+                        (Class full-route: UGX {getServiceClassForSeat(seat)?.fullRouteFare.toLocaleString() || price.toLocaleString()})
                       </span>
                     )}
                   </span>
@@ -381,7 +426,7 @@ export default function BookingForm({ routeId, price, selectedSeats = [], defaul
             <div className="space-y-2">
               {selectedSeats.map((seat, index) => (
                 <div key={`confirm-${seat}`} className="text-sm text-[#315d56]">
-                  Seat {seat}: {passengerDetails[index]?.name || `Passenger ${index + 1}`}
+                  Seat {seat} ({getServiceClassForSeat(seat)?.name || 'Standard'}): {passengerDetails[index]?.name || `Passenger ${index + 1}`}
                 </div>
               ))}
             </div>

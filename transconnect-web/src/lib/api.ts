@@ -228,10 +228,12 @@ export const paymentApi = {
 // Booking Transfer API
 export const transferApi = {
   async request(bookingId: string, data: {
-    targetTravelDate?: string;
-    targetRouteId?: string;
+    toTravelDate: string;
+    toRouteId: string;
+    toSeatNumber: string;
+    toServiceClassId?: string;
     reason: 'SCHEDULE_CONFLICT' | 'EMERGENCY' | 'PERSONAL_PREFERENCE' | 'PRICE_DIFFERENCE' | 'OTHER';
-    reasonDetails?: string;
+    reasonText?: string;
   }) {
     const response = await api.post(`/bookings/${bookingId}/transfers`, data);
     return response.data;

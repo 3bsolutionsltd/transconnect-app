@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -13,7 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
-import { transfersApi } from '../../services/api';
+import { routesApi, transfersApi } from '../../services/api';
 
 type TransferReason =
   | 'SCHEDULE_CONFLICT'
@@ -35,16 +35,84 @@ export default function TransferRequestScreen({ route, navigation }: any) {
   const queryClient = useQueryClient();
 
   const [targetDate, setTargetDate] = useState('');
+  const [targetRoute, setTargetRoute] = useState<any>(null);
+  const [targetServiceClassId, setTargetServiceClassId] = useState('');
+  const [targetSeatNumber, setTargetSeatNumber] = useState('');
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState('');
   const [reason, setReason] = useState<TransferReason>('SCHEDULE_CONFLICT');
   const [reasonDetails, setReasonDetails] = useState('');
   const [dateError, setDateError] = useState('');
+  const effectiveTargetDate = targetDate || String(booking.travelDate).slice(0, 10);
+
+  useEffect(() => {
+    let active = true;
+    setAvailabilityLoading(true);
+    setAvailabilityError('');
+    routesApi.getRouteDetails(booking.routeId || booking.route?.id, effectiveTargetDate)
+      .then((response) => {
+        if (!active) return;
+        const data = response.data;
+        setTargetRoute(data);
+        const classes = data.serviceClasses || [];
+        const currentClass = classes.find((item: any) =>
+          (booking.serviceClassId && item.id === booking.serviceClassId) ||
+          item.name?.toLocaleLowerCase() === String(booking.serviceClassName || '').toLocaleLowerCase()
+        ) || classes[0];
+        setTargetServiceClassId((previous) =>
+          classes.some((item: any) => item.id === previous)
+            ? previous
+            : currentClass?.id || ''
+        );
+      })
+      .catch(() => {
+        if (active) {
+          setTargetRoute(null);
+          setAvailabilityError('Could not load seats for the selected date. Please try again.');
+        }
+      })
+      .finally(() => {
+        if (active) setAvailabilityLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [booking, effectiveTargetDate]);
+
+  const selectedServiceClass = targetRoute?.serviceClasses?.find(
+    (item: any) => item.id === targetServiceClassId
+  );
+  const bookedSeatNumbers = new Set(
+    (targetRoute?.availability?.bookedSeatNumbers || [])
+      .filter((seatNumber: string) => !(
+        effectiveTargetDate === String(booking.travelDate).slice(0, 10) &&
+        seatNumber === String(booking.seatNumber)
+      ))
+      .map(String)
+  );
+  const availableTargetSeats = selectedServiceClass
+    ? (selectedServiceClass.seats || [])
+        .map((seat: any) => String(seat.seatNumber))
+        .filter((seatNumber: string) => !bookedSeatNumbers.has(seatNumber))
+    : Array.from({ length: Number(targetRoute?.bus?.capacity || 0) }, (_, index) => String(index + 1))
+        .filter((seatNumber) => !bookedSeatNumbers.has(seatNumber));
+
+  useEffect(() => {
+    if (availableTargetSeats.length === 0) {
+      setTargetSeatNumber('');
+    } else if (!availableTargetSeats.includes(targetSeatNumber)) {
+      setTargetSeatNumber(availableTargetSeats[0]);
+    }
+  }, [targetServiceClassId, targetRoute, effectiveTargetDate, targetSeatNumber]);
 
   const transferMutation = useMutation({
     mutationFn: () =>
       transfersApi.requestTransfer(booking.id, {
-        targetTravelDate: targetDate || undefined,
+        toRouteId: booking.routeId || booking.route?.id,
+        toTravelDate: effectiveTargetDate,
+        toSeatNumber: targetSeatNumber,
+        toServiceClassId: targetServiceClassId || undefined,
         reason,
-        reasonDetails: reasonDetails.trim() || undefined,
+        reasonText: reasonDetails.trim() || undefined,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['my-bookings'] });
@@ -92,7 +160,11 @@ export default function TransferRequestScreen({ route, navigation }: any) {
     );
   };
 
-  const canSubmit = !transferMutation.isPending && !dateError;
+  const canSubmit = !transferMutation.isPending
+    && !availabilityLoading
+    && !dateError
+    && !!targetSeatNumber
+    && !availabilityError;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -128,6 +200,12 @@ export default function TransferRequestScreen({ route, navigation }: any) {
               {booking.route?.departureTime || 'TBA'}
             </Text>
           </View>
+          {booking.serviceClassName ? (
+            <View style={styles.bookingRow}>
+              <Ionicons name="star-outline" size={18} color="#6B7280" />
+              <Text style={styles.bookingText}>{booking.serviceClassName}</Text>
+            </View>
+          ) : null}
         </View>
 
         {/* New Travel Date */}
@@ -143,8 +221,60 @@ export default function TransferRequestScreen({ route, navigation }: any) {
           />
           {dateError ? <Text style={styles.errorText}>{dateError}</Text> : null}
           <Text style={styles.hint}>
-            Leave blank if you want the operator to suggest an alternative.
+            Leave blank to keep your current travel date.
           </Text>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={styles.label}>Target Service Class</Text>
+          {(targetRoute?.serviceClasses || []).map((serviceClass: any) => (
+            <TouchableOpacity
+              key={serviceClass.id}
+              style={[
+                styles.reasonOption,
+                targetServiceClassId === serviceClass.id && styles.reasonSelected,
+              ]}
+              onPress={() => setTargetServiceClassId(serviceClass.id)}
+            >
+              <View style={[
+                styles.radio,
+                targetServiceClassId === serviceClass.id && styles.radioSelected,
+              ]} />
+              <Text style={[
+                styles.reasonText,
+                targetServiceClassId === serviceClass.id && styles.reasonTextSelected,
+              ]}>
+                {serviceClass.name} · UGX {Number(serviceClass.fullRouteFare).toLocaleString()}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <View style={styles.section}>
+          <Text style={styles.label}>Available Seat</Text>
+          <View style={styles.seatOptions}>
+            {availableTargetSeats.map((seatNumber: string) => (
+              <TouchableOpacity
+                key={seatNumber}
+                style={[
+                  styles.seatOption,
+                  targetSeatNumber === seatNumber && styles.seatOptionSelected,
+                ]}
+                onPress={() => setTargetSeatNumber(seatNumber)}
+              >
+                <Text style={[
+                  styles.seatOptionText,
+                  targetSeatNumber === seatNumber && styles.seatOptionTextSelected,
+                ]}>
+                  {seatNumber}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          {availabilityError ? <Text style={styles.errorText}>{availabilityError}</Text> : null}
+          {!availabilityError && availableTargetSeats.length === 0 ? (
+            <Text style={styles.errorText}>No seats are available in this class for that date.</Text>
+          ) : null}
         </View>
 
         {/* Reason */}
@@ -274,6 +404,20 @@ const styles = StyleSheet.create({
   radioSelected: { borderColor: '#3B82F6', backgroundColor: '#3B82F6' },
   reasonText: { fontSize: 15, color: '#374151' },
   reasonTextSelected: { color: '#1D4ED8', fontWeight: '500' },
+  seatOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  seatOption: {
+    minWidth: 44,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+    backgroundColor: '#FFF',
+    borderWidth: 1,
+    borderColor: '#D1D5DB',
+    borderRadius: 8,
+  },
+  seatOptionSelected: { backgroundColor: '#3B82F6', borderColor: '#3B82F6' },
+  seatOptionText: { color: '#374151', fontSize: 14, fontWeight: '600' },
+  seatOptionTextSelected: { color: '#FFF' },
   infoBanner: {
     flexDirection: 'row',
     alignItems: 'flex-start',

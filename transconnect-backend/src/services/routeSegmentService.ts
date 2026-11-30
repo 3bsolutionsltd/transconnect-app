@@ -33,8 +33,15 @@ interface RouteSearchResult {
   totalDistance: number;
   totalDuration: number;
   basePrice: number;
+  baseRouteFare: number;
   finalPrice: number;
   segments: SegmentPriceCalculation[];
+  serviceClasses: {
+    id: string;
+    name: string;
+    fullRouteFare: number;
+    seatNumbers: string[];
+  }[];
   departureTime: string;
   busInfo: {
     plateNumber: string;
@@ -104,6 +111,7 @@ export async function searchRoutesWithSegments(
         include: {
           bus: true,
           operator: true,
+          serviceClasses: { include: { seats: true } },
         },
       });
 
@@ -154,8 +162,15 @@ export async function searchRoutesWithSegments(
         totalDistance,
         totalDuration,
         basePrice,
-        finalPrice: Number(route.price),
+        baseRouteFare: Number(route.price),
+        finalPrice: segmentPrices.reduce((sum, segment) => sum + segment.finalPrice, 0),
         segments: segmentPrices,
+        serviceClasses: route.serviceClasses.map((serviceClass) => ({
+          id: serviceClass.id,
+          name: serviceClass.name,
+          fullRouteFare: serviceClass.fullRouteFare,
+          seatNumbers: serviceClass.seats.map((seat) => seat.seatNumber),
+        })),
         departureTime: route.departureTime,
         busInfo: {
           plateNumber: route.bus.plateNumber,
@@ -181,6 +196,7 @@ export async function searchRoutesWithSegments(
     include: {
       bus: true,
       operator: true,
+      serviceClasses: { include: { seats: true } },
     },
   });
 
@@ -222,8 +238,15 @@ export async function searchRoutesWithSegments(
       totalDistance: distance * selectedLegs,
       totalDuration: duration * selectedLegs,
       basePrice: basePrice * selectedLegs,
-      finalPrice: Number(route.price),
+      baseRouteFare: Number(route.price),
+      finalPrice: fallbackSegments.reduce((sum, segment) => sum + segment.finalPrice, 0),
       segments: fallbackSegments,
+      serviceClasses: route.serviceClasses.map((serviceClass) => ({
+        id: serviceClass.id,
+        name: serviceClass.name,
+        fullRouteFare: serviceClass.fullRouteFare,
+        seatNumbers: serviceClass.seats.map((seat) => seat.seatNumber),
+      })),
       departureTime: route.departureTime,
       busInfo: {
         plateNumber: route.bus.plateNumber,

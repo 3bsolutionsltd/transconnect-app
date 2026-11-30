@@ -3,6 +3,7 @@ import { prisma } from '../lib/prisma';
 import { authenticateToken } from '../middleware/auth';
 import { searchRoutesWithSegments, materializeLegacyViaRoutes, syncStopsFromSegments } from '../services/routeSegmentService';
 import { osrmService } from '../services/osrm.service';
+import { normalizeServiceClasses, replaceServiceClasses } from '../services/routeServiceClass.service';
 
 const router = Router();
 
@@ -63,6 +64,8 @@ router.get('/', async (req: Request, res: Response) => {
         origin: result.pickupLocation,
         destination: result.dropoffLocation,
         price: result.finalPrice,
+        baseRouteFare: result.baseRouteFare,
+        serviceClasses: result.serviceClasses,
         distance: result.totalDistance,
         duration: result.totalDuration,
         departureTime: result.departureTime,
@@ -94,7 +97,8 @@ router.get('/', async (req: Request, res: Response) => {
             }
           },
           bus: { select: { id: true, plateNumber: true, model: true, capacity: true, amenities: true } },
-          stops: { orderBy: { order: 'asc' } }
+          stops: { orderBy: { order: 'asc' } },
+          serviceClasses: { include: { seats: true } }
         },
         take: 50 // Limit to prevent overwhelming results
       });
@@ -167,6 +171,7 @@ router.get('/', async (req: Request, res: Response) => {
         stops: {
           orderBy: { order: 'asc' }
         },
+        serviceClasses: { include: { seats: true } },
         bookings: travelDate ? {
           where: {
             travelDate: new Date(travelDate as string),
@@ -244,6 +249,12 @@ router.get('/', async (req: Request, res: Response) => {
 router.get('/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const { travelDate } = req.query;
+    const parsedTravelDate = travelDate ? new Date(String(travelDate)) : undefined;
+
+    if (parsedTravelDate && Number.isNaN(parsedTravelDate.getTime())) {
+      return res.status(400).json({ error: 'Invalid travel date' });
+    }
 
     const route = await prisma.route.findUnique({
       where: { id },
@@ -273,7 +284,12 @@ router.get('/:id', async (req: Request, res: Response) => {
         stops: {
           orderBy: { order: 'asc' }
         },
+        serviceClasses: { include: { seats: true } },
         bookings: {
+          where: {
+            status: { in: ['PENDING', 'CONFIRMED'] },
+            ...(parsedTravelDate ? { travelDate: parsedTravelDate } : {}),
+          },
           select: {
             seatNumber: true,
             status: true
@@ -291,9 +307,8 @@ router.get('/:id', async (req: Request, res: Response) => {
     }
 
     // Calculate availability
-    const bookedSeats = route.bookings.filter(b => 
-      ['PENDING', 'CONFIRMED'].includes(b.status)
-    ).length;
+    const bookedSeatNumbers = route.bookings.map((booking) => booking.seatNumber);
+    const bookedSeats = bookedSeatNumbers.length;
     
     const routeWithInfo = {
       ...route,
@@ -316,6 +331,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       availability: {
         totalSeats: route.bus.capacity,
         bookedSeats,
+        bookedSeatNumbers,
         availableSeats: route.bus.capacity - bookedSeats,
         bookingRate: Math.round((bookedSeats / route.bus.capacity) * 100)
       },
@@ -343,6 +359,8 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
       distance,
       duration,
       price,
+      serviceClass,
+      serviceClasses: serviceClassBody,
       departureTime,
       operatorId,
       busId
@@ -383,6 +401,24 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
       return res.status(403).json({ error: 'Bus does not belong to operator' });
     }
 
+    let serviceClasses;
+    try {
+      serviceClasses = normalizeServiceClasses(
+        serviceClassBody,
+        bus.capacity,
+        serviceClass || 'Standard',
+        Number(price)
+      );
+    } catch (error) {
+      return res.status(400).json({
+        error: error instanceof Error ? error.message : 'Invalid service class configuration',
+      });
+    }
+
+    const defaultClass = serviceClasses.find(
+      (item) => item.name.toLocaleLowerCase() === String(serviceClass || 'Standard').trim().toLocaleLowerCase()
+    ) || serviceClasses[0];
+
     // Convert via array to string if needed
     const viaString = Array.isArray(via) ? via.join(', ') : (via || null);
 
@@ -410,40 +446,50 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
       }
     }
 
-    const route = await prisma.route.create({
-      data: {
-        origin,
-        destination,
-        via: viaString,
-        distance: finalDistance,
-        duration: finalDuration,
-        price,
-        departureTime,
-        operatorId,
-        busId
-      },
-      include: {
-        operator: {
-          select: {
-            id: true,
-            companyName: true,
-            user: {
-              select: {
-                phone: true,
-                email: true
+    const route = await prisma.$transaction(async (tx) => {
+      const createdRoute = await tx.route.create({
+        data: {
+          origin,
+          destination,
+          via: viaString,
+          distance: finalDistance,
+          duration: finalDuration,
+          price: defaultClass.fullRouteFare,
+          serviceClass: defaultClass.name,
+          departureTime,
+          operatorId,
+          busId
+        },
+      });
+
+      await replaceServiceClasses(tx, createdRoute.id, serviceClasses);
+
+      return tx.route.findUniqueOrThrow({
+        where: { id: createdRoute.id },
+        include: {
+          serviceClasses: { include: { seats: true } },
+          operator: {
+            select: {
+              id: true,
+              companyName: true,
+              user: {
+                select: {
+                  phone: true,
+                  email: true
+                }
               }
             }
-          }
-        },
-        bus: {
-          select: {
-            id: true,
-            plateNumber: true,
-            model: true,
-            capacity: true
+          },
+          bus: {
+            select: {
+              id: true,
+              plateNumber: true,
+              model: true,
+              capacity: true
+            }
           }
         }
-      }
+      });
     });
 
     if (viaString) {
@@ -473,31 +519,83 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
 router.put('/:id', authenticateToken, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const updates = req.body;
+    const { serviceClasses: serviceClassBody, ...updates } = req.body;
+    const existingRoute = await prisma.route.findUnique({
+      where: { id },
+      include: { bus: true },
+    });
+
+    if (!existingRoute) {
+      return res.status(404).json({ error: 'Route not found' });
+    }
+
+    let serviceClasses;
+    const hasServiceClasses = Object.prototype.hasOwnProperty.call(req.body, 'serviceClasses');
+    let bus = existingRoute.bus;
+    if (updates.busId && updates.busId !== existingRoute.busId) {
+      const selectedBus = await prisma.bus.findUnique({ where: { id: updates.busId } });
+      if (!selectedBus) {
+        return res.status(404).json({ error: 'Bus not found' });
+      }
+      bus = selectedBus;
+    }
+
+    if (hasServiceClasses) {
+      try {
+        serviceClasses = normalizeServiceClasses(
+          serviceClassBody,
+          bus.capacity,
+          updates.serviceClass || existingRoute.serviceClass,
+          Number(updates.price ?? existingRoute.price)
+        );
+      } catch (error) {
+        return res.status(400).json({
+          error: error instanceof Error ? error.message : 'Invalid service class configuration',
+        });
+      }
+
+      const defaultClass = serviceClasses.find(
+        (item) => item.name.toLocaleLowerCase() ===
+          String(updates.serviceClass || existingRoute.serviceClass).trim().toLocaleLowerCase()
+      ) || serviceClasses[0];
+      updates.serviceClass = defaultClass.name;
+      updates.price = defaultClass.fullRouteFare;
+    }
 
     // Convert via array to string if needed
     if (updates.via && Array.isArray(updates.via)) {
       updates.via = updates.via.join(', ');
     }
 
-    const route = await prisma.route.update({
-      where: { id },
-      data: updates,
-      include: {
-        operator: {
-          select: {
-            id: true,
-            companyName: true,
-            user: {
-              select: {
-                phone: true,
-                email: true
+    const route = await prisma.$transaction(async (tx) => {
+      await tx.route.update({
+        where: { id },
+        data: updates,
+      });
+
+      if (hasServiceClasses) {
+        await replaceServiceClasses(tx, id, serviceClasses);
+      }
+
+      return tx.route.findUniqueOrThrow({
+        where: { id },
+        include: {
+          serviceClasses: { include: { seats: true } },
+          operator: {
+            select: {
+              id: true,
+              companyName: true,
+              user: {
+                select: {
+                  phone: true,
+                  email: true
+                }
               }
             }
-          }
-        },
-        bus: true
-      }
+          },
+          bus: true
+        }
+      });
     });
 
     res.json({

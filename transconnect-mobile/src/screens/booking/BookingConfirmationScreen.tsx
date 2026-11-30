@@ -172,6 +172,23 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
             </View>
           </View>
 
+          {booking?.serviceClassName && (
+            <View style={styles.detailRow}>
+              <View style={styles.detailIcon}>
+                <Ionicons name="star" size={20} color="#3B82F6" />
+              </View>
+              <View style={styles.detailContent}>
+                <Text style={styles.detailLabel}>Service Class</Text>
+                <Text style={styles.detailValue}>
+                  {booking.serviceClassName}
+                  {booking.serviceClassFare != null
+                    ? ` · UGX ${Number(booking.serviceClassFare).toLocaleString()}`
+                    : ''}
+                </Text>
+              </View>
+            </View>
+          )}
+
           <View style={styles.detailRow}>
             <View style={styles.detailIcon}>
               <Ionicons name="bus" size={20} color="#3B82F6" />

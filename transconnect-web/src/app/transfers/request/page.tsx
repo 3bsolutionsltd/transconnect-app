@@ -7,7 +7,7 @@ import { ArrowLeft, Bus, Calendar, Clock, ArrowRight, Info } from 'lucide-react'
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth } from '@/contexts/AuthContext';
-import { transferApi, getMyBookings } from '@/lib/api';
+import { transferApi, getMyBookings, fetchRouteById } from '@/lib/api';
 import Header from '@/components/Header';
 import PortalFooter from '@/components/PortalFooter';
 import toast from 'react-hot-toast';
@@ -44,6 +44,11 @@ function TransferRequestContent() {
   const [submitting, setSubmitting] = useState(false);
 
   const [targetDate, setTargetDate] = useState('');
+  const [targetRoute, setTargetRoute] = useState<any>(null);
+  const [targetServiceClassId, setTargetServiceClassId] = useState('');
+  const [targetSeatNumber, setTargetSeatNumber] = useState('');
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState('');
   const [reason, setReason] = useState<TransferReason>('SCHEDULE_CONFLICT');
   const [reasonDetails, setReasonDetails] = useState('');
   const [dateError, setDateError] = useState('');
@@ -66,6 +71,68 @@ function TransferRequestContent() {
       .finally(() => setLoadingBooking(false));
   }, [bookingId, isAuthenticated]);
 
+  const effectiveTargetDate = booking
+    ? targetDate || String(booking.travelDate).slice(0, 10)
+    : '';
+
+  useEffect(() => {
+    if (!booking || !effectiveTargetDate) return;
+    let active = true;
+    setAvailabilityLoading(true);
+    setAvailabilityError('');
+    fetchRouteById(booking.routeId || booking.route?.id, { travelDate: effectiveTargetDate })
+      .then((data) => {
+        if (!active) return;
+        setTargetRoute(data);
+        const classes = data.serviceClasses || [];
+        const currentClass = classes.find((item: any) =>
+          (booking.serviceClassId && item.id === booking.serviceClassId) ||
+          item.name?.toLocaleLowerCase() === String(booking.serviceClassName || '').toLocaleLowerCase()
+        ) || classes[0];
+        setTargetServiceClassId((previous) =>
+          classes.some((item: any) => item.id === previous)
+            ? previous
+            : currentClass?.id || ''
+        );
+      })
+      .catch(() => {
+        if (active) {
+          setTargetRoute(null);
+          setAvailabilityError('Could not load seats for the selected date. Please try again.');
+        }
+      })
+      .finally(() => {
+        if (active) setAvailabilityLoading(false);
+      });
+    return () => { active = false; };
+  }, [booking, effectiveTargetDate]);
+
+  const selectedServiceClass = targetRoute?.serviceClasses?.find(
+    (item: any) => item.id === targetServiceClassId
+  );
+  const bookedSeatNumbers = new Set(
+    (targetRoute?.availability?.bookedSeatNumbers || [])
+      .filter((seatNumber: string) => !(
+        effectiveTargetDate === String(booking?.travelDate).slice(0, 10) &&
+        seatNumber === String(booking?.seatNumber)
+      ))
+      .map(String)
+  );
+  const availableTargetSeats: string[] = selectedServiceClass
+    ? (selectedServiceClass.seats || [])
+        .map((seat: any) => String(seat.seatNumber))
+        .filter((seatNumber: string) => !bookedSeatNumbers.has(seatNumber))
+    : Array.from({ length: Number(targetRoute?.bus?.capacity || 0) }, (_, index) => String(index + 1))
+        .filter((seatNumber) => !bookedSeatNumbers.has(seatNumber));
+
+  useEffect(() => {
+    if (availableTargetSeats.length === 0) {
+      setTargetSeatNumber('');
+    } else if (!availableTargetSeats.includes(targetSeatNumber)) {
+      setTargetSeatNumber(availableTargetSeats[0]);
+    }
+  }, [targetServiceClassId, targetRoute, effectiveTargetDate, targetSeatNumber]);
+
   const validateDate = (value: string) => {
     setTargetDate(value);
     if (!value) { setDateError(''); return; }
@@ -81,13 +148,16 @@ function TransferRequestContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (dateError || !booking) return;
+    if (dateError || !booking || !targetSeatNumber) return;
     setSubmitting(true);
     try {
       await transferApi.request(booking.id, {
-        targetTravelDate: targetDate || undefined,
+        toRouteId: booking.routeId || booking.route?.id,
+        toTravelDate: effectiveTargetDate,
+        toSeatNumber: targetSeatNumber,
+        toServiceClassId: targetServiceClassId || undefined,
         reason,
-        reasonDetails: reasonDetails.trim() || undefined,
+        reasonText: reasonDetails.trim() || undefined,
       });
       toast.success('Transfer request submitted successfully!');
       router.push('/transfers');
@@ -116,6 +186,20 @@ function TransferRequestContent() {
         <Header />
         <div className="max-w-2xl mx-auto px-4 py-12 text-center">
           <p className="text-gray-500 mb-4">Booking not found or not eligible for transfer.</p>
+          <Link href="/bookings">
+            <Button variant="outline">Back to Bookings</Button>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (booking.status !== 'CONFIRMED' || new Date(booking.travelDate) < new Date()) {
+    return (
+      <div className="min-h-screen bg-gray-50">
+        <Header />
+        <div className="max-w-2xl mx-auto px-4 py-12 text-center">
+          <p className="text-gray-500 mb-4">Only confirmed bookings with a future travel date can be transferred.</p>
           <Link href="/bookings">
             <Button variant="outline">Back to Bookings</Button>
           </Link>
@@ -159,7 +243,10 @@ function TransferRequestContent() {
                 </span>
               )}
             </div>
-            <div className="text-xs text-gray-400">Booking #{booking.id.slice(0, 8)}</div>
+            <div className="text-xs text-gray-400">
+              Booking #{booking.id.slice(0, 8)}
+              {booking.serviceClassName ? ` · ${booking.serviceClassName}` : ''}
+            </div>
           </CardContent>
         </Card>
 
@@ -178,7 +265,41 @@ function TransferRequestContent() {
               className="tc-input !px-4 !py-3 !text-sm"
             />
             {dateError && <p className="text-xs text-red-500 mt-1">{dateError}</p>}
-            <p className="text-xs text-gray-400 mt-1">Leave blank to let the operator suggest an alternative.</p>
+            <p className="text-xs text-gray-400 mt-1">Leave blank to keep your current travel date.</p>
+          </div>
+
+          <div>
+            <label className="block text-sm font-semibold text-gray-700 mb-2">Target Service Class</label>
+            <select
+              value={targetServiceClassId}
+              onChange={(e) => setTargetServiceClassId(e.target.value)}
+              disabled={!targetRoute || !targetRoute.serviceClasses?.length}
+              className="tc-input !px-4 !py-3 !text-sm"
+            >
+              {(targetRoute?.serviceClasses || []).map((item: any) => (
+                <option key={item.id} value={item.id}>
+                  {item.name} · UGX {Number(item.fullRouteFare).toLocaleString()}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-sm font-semibold text-gray-700 mb-2">Available Seat</label>
+            <select
+              value={targetSeatNumber}
+              onChange={(e) => setTargetSeatNumber(e.target.value)}
+              disabled={availableTargetSeats.length === 0}
+              className="tc-input !px-4 !py-3 !text-sm"
+            >
+              {availableTargetSeats.map((seatNumber) => (
+                <option key={seatNumber} value={seatNumber}>Seat {seatNumber}</option>
+              ))}
+            </select>
+            {availabilityError && <p className="text-xs text-red-500 mt-1">{availabilityError}</p>}
+            {!availabilityError && availableTargetSeats.length === 0 && (
+              <p className="text-xs text-amber-700 mt-1">No seats are available in this class for that date.</p>
+            )}
           </div>
 
           {/* Reason */}
@@ -235,7 +356,7 @@ function TransferRequestContent() {
           {/* Submit */}
           <Button
             type="submit"
-            disabled={submitting || !!dateError}
+            disabled={submitting || availabilityLoading || !!dateError || !targetSeatNumber || !!availabilityError}
             className="w-full py-3 text-base font-semibold bg-[#00D9A3] hover:bg-[#00E5B0]"
           >
             {submitting ? 'Submitting...' : 'Submit Transfer Request'}

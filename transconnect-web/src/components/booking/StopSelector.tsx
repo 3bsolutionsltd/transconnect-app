@@ -11,178 +11,83 @@ interface RouteStop {
   estimatedTime: string;
 }
 
-interface RouteDetails {
-  origin: string;
-  destination: string;
-  distance: number;
-  price: number;
-  departureTime: string;
-}
-
 interface StopSelectorProps {
   routeId: string;
   onStopsSelected: (boardingStop: string, alightingStop: string, price: number) => void;
 }
 
+function getErrorMessage(error: unknown, fallback: string) {
+  if (axios.isAxiosError<{ error?: string; message?: string }>(error)) {
+    return error.response?.data?.error || error.response?.data?.message || fallback;
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
 const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected }) => {
-  const [boardingStops, setBoardingStops] = useState<RouteStop[]>([]);
-  const [alightingStops, setAlightingStops] = useState<RouteStop[]>([]);
+  const [routeStops, setRouteStops] = useState<RouteStop[]>([]);
   const [selectedBoarding, setSelectedBoarding] = useState<string>('');
   const [selectedAlighting, setSelectedAlighting] = useState<string>('');
   const [calculatedPrice, setCalculatedPrice] = useState<number>(0);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [routeDetails, setRouteDetails] = useState<RouteDetails | null>(null);
+  const [loadingStops, setLoadingStops] = useState<boolean>(true);
+  const [loadingPrice, setLoadingPrice] = useState<boolean>(false);
+  const [stopsError, setStopsError] = useState<string>('');
+  const [priceError, setPriceError] = useState<string>('');
 
-  // Fetch route details to get actual origin and destination
+  const boardingStops = routeStops.slice(0, -1);
+  const selectedBoardingStop = routeStops.find((stop) => stop.stopName === selectedBoarding);
+  const alightingStops = selectedBoardingStop
+    ? routeStops.filter((stop) => stop.order > selectedBoardingStop.order)
+    : [];
+
   useEffect(() => {
-    const fetchRouteDetails = async () => {
+    let active = true;
+    const fetchRouteStops = async () => {
+      setLoadingStops(true);
+      setStopsError('');
+      setRouteStops([]);
+      setSelectedBoarding('');
+      setSelectedAlighting('');
+      setCalculatedPrice(0);
+      onStopsSelected('', '', 0);
       try {
-        const response = await api.get(`/routes/${routeId}`);
-        setRouteDetails(response.data);
+        const response = await api.get(`/routes/${routeId}/stops`);
+        if (!Array.isArray(response.data) || response.data.length < 2) {
+          throw new Error('This route has no configured boarding and destination stops.');
+        }
+        if (active) setRouteStops(response.data);
       } catch (error) {
-        console.error('Error fetching route details:', error);
+        if (active) {
+          setStopsError(getErrorMessage(error, 'Could not load configured route stops. Please try again.'));
+        }
+      } finally {
+        if (active) setLoadingStops(false);
       }
     };
 
     if (routeId) {
-      fetchRouteDetails();
-    }
-  }, [routeId]);
-
-  // Generate fallback stops using actual route data
-  const generateFallbackStops = (): RouteStop[] => {
-    if (!routeDetails) {
-      // Absolute fallback if route details aren't loaded yet
-      return [
-        { id: '1', stopName: 'Origin', distanceFromOrigin: 0, priceFromOrigin: 0, order: 1, estimatedTime: '08:00' },
-        { id: '2', stopName: 'Destination', distanceFromOrigin: 100, priceFromOrigin: 20000, order: 2, estimatedTime: '10:00' }
-      ];
+      fetchRouteStops();
+    } else {
+      setLoadingStops(false);
+      setStopsError('Select a route before choosing journey stops.');
     }
 
-    const stops: RouteStop[] = [];
-    const departureTime = routeDetails.departureTime || '08:00';
-    const [hours, minutes] = departureTime.split(':').map(Number);
-    
-    // Calculate estimated arrival time (add duration in hours, rough estimate)
-    const durationHours = Math.max(1, Math.round(routeDetails.distance / 60)); // Assume 60km/h average
-    const arrivalHours = (hours + durationHours) % 24;
-    const arrivalTime = `${arrivalHours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
+    return () => { active = false; };
+  }, [routeId, onStopsSelected]);
 
-    // Add origin stop
-    stops.push({
-      id: '1',
-      stopName: routeDetails.origin,
-      distanceFromOrigin: 0,
-      priceFromOrigin: 0,
-      order: 1,
-      estimatedTime: departureTime
-    });
-
-    // Add destination stop
-    stops.push({
-      id: '2',
-      stopName: routeDetails.destination,
-      distanceFromOrigin: routeDetails.distance,
-      priceFromOrigin: routeDetails.price,
-      order: 2,
-      estimatedTime: arrivalTime
-    });
-
-    return stops;
-  };
-
-  // Load boarding stops when component mounts or route details change
   useEffect(() => {
-    const fetchBoardingStops = async () => {
-      // Wait for route details to load first
-      if (!routeDetails) {
-        return;
-      }
-
-      try {
-        const response = await api.get(`/routes/${routeId}/boarding-stops`);
-        
-        // Check if API returned empty results and use fallback
-        if (!response.data || response.data.length === 0) {
-          console.log('API returned empty results, generating stops from route data');
-          const fallbackStops = generateFallbackStops();
-          setBoardingStops(fallbackStops.slice(0, -1)); // All except last for boarding
-        } else {
-          setBoardingStops(response.data);
-        }
-      } catch (error) {
-        console.error('Error fetching boarding stops:', error);
-        
-        // Fallback: Generate stops for any route if API fails
-        console.log('API error, generating fallback stops from route data');
-        const fallbackStops = generateFallbackStops();
-        setBoardingStops(fallbackStops.slice(0, -1)); // All except last for boarding
-      }
-    };
-
-    if (routeId && routeDetails) {
-      fetchBoardingStops();
-    }
-  }, [routeId, routeDetails]);
-
-  // Load alighting stops when boarding stop is selected
-  useEffect(() => {
-    const fetchAlightingStops = async () => {
-      if (!selectedBoarding || !routeDetails) {
-        setAlightingStops([]);
-        return;
-      }
-
-      try {
-        setLoading(true);
-        const response = await api.get(`/routes/${routeId}/alighting-stops/${encodeURIComponent(selectedBoarding)}`);
-        
-        // Check if API returned empty results and use fallback
-        if (!response.data || response.data.length === 0) {
-          console.log('API returned empty alighting stops, using fallback data');
-          const allStops = generateFallbackStops();
-          
-          // Find boarding stop and return all stops after it
-          const boardingIndex = allStops.findIndex(stop => stop.stopName === selectedBoarding);
-          if (boardingIndex >= 0) {
-            setAlightingStops(allStops.slice(boardingIndex + 1));
-          } else {
-            setAlightingStops([]);
-          }
-        } else {
-          setAlightingStops(response.data);
-        }
-      } catch (error) {
-        console.error('Error fetching alighting stops:', error);
-        
-        // Fallback: Generate alighting stops based on boarding selection
-        console.log('API error, using fallback alighting stops');
-        const allStops = generateFallbackStops();
-        
-        // Find boarding stop and return all stops after it
-        const boardingIndex = allStops.findIndex(stop => stop.stopName === selectedBoarding);
-        if (boardingIndex >= 0) {
-          setAlightingStops(allStops.slice(boardingIndex + 1));
-        } else {
-          setAlightingStops([]);
-        }
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchAlightingStops();
-    setSelectedAlighting(''); // Reset alighting selection
-  }, [routeId, selectedBoarding, routeDetails]);
-
-  // Calculate price when both stops are selected
-  useEffect(() => {
+    let active = true;
     const calculatePrice = async () => {
       if (!selectedBoarding || !selectedAlighting) {
         setCalculatedPrice(0);
+        setPriceError('');
+        setLoadingPrice(false);
         return;
       }
 
+      setLoadingPrice(true);
+      setCalculatedPrice(0);
+      setPriceError('');
+      onStopsSelected(selectedBoarding, selectedAlighting, 0);
       try {
         const response = await api.get(`/routes/${routeId}/stops/calculate-price`, {
           params: {
@@ -191,28 +96,26 @@ const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected })
           }
         });
         
-        const price = response.data.price;
+        const price = Number(response.data.price);
+        if (!Number.isFinite(price) || price <= 0) {
+          throw new Error('The selected journey does not have a valid configured fare.');
+        }
+        if (!active) return;
         setCalculatedPrice(price);
         onStopsSelected(selectedBoarding, selectedAlighting, price);
       } catch (error) {
-        console.error('Error calculating price from API, using fallback calculation:', error);
-        
-        // Fallback price calculation using local stops data
-        const allStops = generateFallbackStops();
-        const boardingStop = allStops.find(s => s.stopName === selectedBoarding);
-        const alightingStop = allStops.find(s => s.stopName === selectedAlighting);
-        
-        if (boardingStop && alightingStop) {
-          // Calculate price difference between stops
-          const price = Math.max(0, alightingStop.priceFromOrigin - boardingStop.priceFromOrigin);
-          console.log(`Price calculation: ${alightingStop.stopName} (${alightingStop.priceFromOrigin}) - ${boardingStop.stopName} (${boardingStop.priceFromOrigin}) = ${price}`);
-          setCalculatedPrice(price);
-          onStopsSelected(selectedBoarding, selectedAlighting, price);
+        if (active) {
+          setPriceError(getErrorMessage(error, 'Could not calculate the configured fare. Please try again.'));
+          onStopsSelected(selectedBoarding, selectedAlighting, 0);
         }
+      } finally {
+        if (active) setLoadingPrice(false);
       }
     };
 
     calculatePrice();
+
+    return () => { active = false; };
   }, [routeId, selectedBoarding, selectedAlighting, onStopsSelected]);
 
   return (
@@ -229,10 +132,20 @@ const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected })
         <select
           id="boarding"
           value={selectedBoarding}
-          onChange={(e) => setSelectedBoarding(e.target.value)}
-          className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500"
+          onChange={(e) => {
+            const boarding = e.target.value;
+            setSelectedBoarding(boarding);
+            setSelectedAlighting('');
+            setCalculatedPrice(0);
+            setPriceError('');
+            onStopsSelected(boarding, '', 0);
+          }}
+          disabled={loadingStops || boardingStops.length === 0}
+          className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-100"
         >
-          <option value="">Select boarding point...</option>
+          <option value="">
+            {loadingStops ? 'Loading boarding points...' : 'Select boarding point...'}
+          </option>
           {boardingStops.map((stop) => (
             <option key={stop.id} value={stop.stopName}>
               {stop.stopName} - {stop.estimatedTime} ({stop.distanceFromOrigin}km)
@@ -249,12 +162,18 @@ const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected })
         <select
           id="alighting"
           value={selectedAlighting}
-          onChange={(e) => setSelectedAlighting(e.target.value)}
-          disabled={!selectedBoarding || loading}
+          onChange={(e) => {
+            const alighting = e.target.value;
+            setSelectedAlighting(alighting);
+            setCalculatedPrice(0);
+            setPriceError('');
+            onStopsSelected(selectedBoarding, alighting, 0);
+          }}
+          disabled={!selectedBoarding || loadingStops || loadingPrice}
           className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-100"
         >
           <option value="">
-            {loading ? 'Loading destinations...' : 'Select destination...'}
+            {loadingPrice ? 'Calculating fare...' : 'Select destination...'}
           </option>
           {alightingStops.map((stop) => (
             <option key={stop.id} value={stop.stopName}>
@@ -263,6 +182,18 @@ const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected })
           ))}
         </select>
       </div>
+
+      {stopsError && (
+        <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {stopsError}
+        </p>
+      )}
+
+      {priceError && (
+        <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {priceError}
+        </p>
+      )}
 
       {/* Journey Summary */}
       {selectedBoarding && selectedAlighting && (
@@ -282,27 +213,29 @@ const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected })
               })()
             }</p>
             <p className="text-lg font-bold text-blue-900">
-              <span className="font-medium">Price:</span> UGX {calculatedPrice.toLocaleString()}
+              <span className="font-medium">Base segment fare:</span>{' '}
+              {loadingPrice ? 'Calculating...' : `UGX ${calculatedPrice.toLocaleString()}`}
+            </p>
+            <p className="text-xs text-blue-700">
+              Class fares are scaled from the operator-set full-route fares.
             </p>
           </div>
         </div>
       )}
 
       {/* Route Map Visualization */}
-      {boardingStops.length > 0 && (
+      {routeStops.length > 0 && (
         <div className="mt-6">
           <h4 className="font-medium text-gray-900 mb-3">Route Map</h4>
           <div className="flex flex-col space-y-2">
-            {/* Show all stops (boarding stops + destination) */}
-            {generateFallbackStops().map((stop, index) => {
-              const allStops = generateFallbackStops();
+            {routeStops.map((stop) => {
               const isBoarding = stop.stopName === selectedBoarding;
               const isAlighting = stop.stopName === selectedAlighting;
-              const boardingIndex = allStops.findIndex(s => s.stopName === selectedBoarding);
-              const alightingIndex = allStops.findIndex(s => s.stopName === selectedAlighting);
+              const boardingOrder = selectedBoardingStop?.order;
+              const alightingOrder = routeStops.find((item) => item.stopName === selectedAlighting)?.order;
               const isInJourney = selectedBoarding && selectedAlighting && 
-                                  boardingIndex >= 0 && alightingIndex >= 0 &&
-                                  index >= boardingIndex && index <= alightingIndex;
+                                  boardingOrder !== undefined && alightingOrder !== undefined &&
+                                  stop.order >= boardingOrder && stop.order <= alightingOrder;
 
               return (
                 <div
@@ -321,7 +254,7 @@ const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected })
                   <div className="flex-1">
                     <span className="font-medium">{stop.stopName}</span>
                     <span className="text-sm text-gray-500 ml-2">
-                      {stop.estimatedTime} • {stop.distanceFromOrigin}km • UGX {stop.priceFromOrigin.toLocaleString()}
+                      {stop.estimatedTime} • {stop.distanceFromOrigin}km • Base fare from origin: UGX {stop.priceFromOrigin.toLocaleString()}
                     </span>
                   </div>
                   {isBoarding && (

@@ -4,6 +4,7 @@ import { authenticateToken, canAccessAllOperationsBookings, getScopedOperatorIds
 import { body, validationResult } from 'express-validator';
 import QRCode from 'qrcode';
 import { NotificationService } from '../services/notification.service';
+import { calculateClassFare } from '../services/routeServiceClass.service';
 
 const router = Router();
 const notificationService = NotificationService.getInstance();
@@ -782,12 +783,38 @@ router.post('/', [
             travelDate: new Date(travelDate),
             status: { in: ['PENDING', 'CONFIRMED'] }
           }
+        },
+        serviceClasses: {
+          include: { seats: true }
         }
       }
     });
 
     if (!route || !route.active) {
       return res.status(404).json({ error: 'Route not found or inactive' });
+    }
+
+    const serviceClasses = route.serviceClasses.length > 0
+      ? route.serviceClasses.map((serviceClass) => ({
+          id: serviceClass.id,
+          name: serviceClass.name,
+          fullRouteFare: serviceClass.fullRouteFare,
+          seatNumbers: new Set(serviceClass.seats.map((seat) => seat.seatNumber)),
+        }))
+      : [{
+          id: null,
+          name: route.serviceClass || 'Standard',
+          fullRouteFare: route.price,
+          seatNumbers: new Set(
+            Array.from({ length: route.bus.capacity }, (_, index) => String(index + 1))
+          ),
+        }];
+    const requestedSeatClassIds = req.body.seatClassIds;
+    if (
+      requestedSeatClassIds !== undefined &&
+      (!requestedSeatClassIds || typeof requestedSeatClassIds !== 'object' || Array.isArray(requestedSeatClassIds))
+    ) {
+      return res.status(400).json({ error: 'Seat class selections must be an object keyed by seat number' });
     }
 
     // Validate stops and calculate pricing
@@ -823,38 +850,65 @@ router.post('/', [
       }
     }
 
-    // Check seat availability
-    for (const seatNumber of seatNumbers) {
-      const existingBooking = await prisma.booking.findFirst({
-        where: {
-          routeId,
-          seatNumber: seatNumber,
-          travelDate: new Date(travelDate),
-          status: { in: ['PENDING', 'CONFIRMED'] }
-        }
-      });
+    // Validate seat availability and class assignments
+    if (new Set(seatNumbers.map(String)).size !== seatNumbers.length) {
+      return res.status(400).json({ error: 'A seat can only be selected once per booking' });
+    }
 
-      if (existingBooking) {
+    const bookedSeatNumbers = new Set(route.bookings.map((booking) => booking.seatNumber));
+    const selectedClassesBySeat = new Map<string, (typeof serviceClasses)[number]>();
+    for (const seatNumber of seatNumbers) {
+      const normalizedSeatNumber = String(seatNumber);
+      if (bookedSeatNumbers.has(normalizedSeatNumber)) {
         return res.status(400).json({ 
-          error: `Seat ${seatNumber} is already booked for this date` 
+          error: `Seat ${normalizedSeatNumber} is already booked for this date`
         });
       }
 
       // Validate seat number against bus capacity
-      const seatNum = parseInt(seatNumber);
+      const seatNum = parseInt(normalizedSeatNumber);
       if (isNaN(seatNum) || seatNum < 1 || seatNum > route.bus.capacity) {
         return res.status(400).json({ 
-          error: `Invalid seat number ${seatNumber} for this bus` 
+          error: `Invalid seat number ${normalizedSeatNumber} for this bus`
         });
       }
+
+      const requestedClassId = requestedSeatClassIds?.[normalizedSeatNumber];
+      const serviceClass = requestedClassId
+        ? serviceClasses.find((item) => item.id === requestedClassId)
+        : serviceClasses.length === 1
+          ? serviceClasses[0]
+          : undefined;
+
+      if (!serviceClass) {
+        return res.status(400).json({
+          error: `Select a service class for seat ${normalizedSeatNumber}`,
+        });
+      }
+      if (!serviceClass.seatNumbers.has(normalizedSeatNumber)) {
+        return res.status(400).json({
+          error: `Seat ${normalizedSeatNumber} is not assigned to the selected service class`,
+        });
+      }
+      selectedClassesBySeat.set(normalizedSeatNumber, serviceClass);
     }
 
     // Create bookings for each passenger
     const bookings: any[] = [];
+    const seatPrices: Array<{ seatNumber: string; serviceClass: string; amount: number }> = [];
     
     for (let i = 0; i < passengers.length; i++) {
       const passenger = passengers[i];
-      const seatNumber = seatNumbers[i];
+      const seatNumber = String(seatNumbers[i]);
+      const selectedClass = selectedClassesBySeat.get(seatNumber);
+      if (!selectedClass) {
+        return res.status(400).json({ error: `Select a service class for seat ${seatNumber}` });
+      }
+      const seatFare = calculateClassFare(
+        finalPrice,
+        route.price,
+        selectedClass.fullRouteFare
+      );
 
       // Create booking first so we have the ID for the QR URL
       const booking = await prisma.booking.create({
@@ -864,10 +918,13 @@ router.post('/', [
           seatNumber: seatNumber,
           travelDate: new Date(travelDate),
           qrCode: '',  // updated below once we have the booking ID
-          totalAmount: finalPrice,
+          totalAmount: seatFare,
+          serviceClassId: selectedClass.id,
+          serviceClassName: selectedClass.name,
+          serviceClassFare: seatFare,
           boardingStop: bookingBoardingStop,
           alightingStop: bookingAlightingStop,
-          actualPrice: finalPrice,
+          actualPrice: seatFare,
           status: 'PENDING'
         }
       });
@@ -878,7 +935,13 @@ router.post('/', [
       await prisma.booking.update({ where: { id: booking.id }, data: { qrCode } });
 
       bookings.push({ ...booking, qrCode });
+      seatPrices.push({
+        seatNumber,
+        serviceClass: selectedClass.name,
+        amount: seatFare,
+      });
     }
+    const totalAmount = seatPrices.reduce((sum, item) => sum + item.amount, 0);
 
     // Fetch complete booking data with relations
     const completeBookings = await prisma.booking.findMany({
@@ -909,7 +972,7 @@ router.post('/', [
         date: primaryBooking.travelDate.toLocaleDateString(),
         time: primaryBooking.route.departureTime,
         seatNumber: seatNumbers.join(', '),
-        amount: finalPrice * seatNumbers.length,
+        amount: totalAmount,
       });
     } catch (notificationError) {
       console.error('Error sending booking confirmation notification:', notificationError);
@@ -920,8 +983,9 @@ router.post('/', [
       bookings: completeBookings,
       summary: {
         totalSeats: seatNumbers.length,
-        pricePerSeat: finalPrice,
-        totalAmount: finalPrice * seatNumbers.length,
+        pricePerSeat: totalAmount / seatNumbers.length,
+        totalAmount,
+        seatPrices,
         route: bookingBoardingStop && bookingAlightingStop
           ? `${bookingBoardingStop} → ${bookingAlightingStop}`
           : `${route.origin} → ${route.destination}`
@@ -947,6 +1011,9 @@ router.get('/route/:routeId/seats', async (req: Request, res: Response) => {
       where: { id: routeId },
       include: {
         bus: true,
+        serviceClasses: {
+          include: { seats: true }
+        },
         bookings: {
           where: {
             travelDate: new Date(travelDate as string),
@@ -967,6 +1034,26 @@ router.get('/route/:routeId/seats', async (req: Request, res: Response) => {
     const totalSeats = route.bus.capacity;
     const bookedSeats = route.bookings.map(booking => booking.seatNumber);
     const availableSeats: string[] = [];
+    const serviceClasses = route.serviceClasses.length > 0
+      ? route.serviceClasses.map((serviceClass) => ({
+          id: serviceClass.id,
+          name: serviceClass.name,
+          fullRouteFare: serviceClass.fullRouteFare,
+          seatNumbers: serviceClass.seats.map((seat) => seat.seatNumber),
+        }))
+      : [{
+          id: null,
+          name: route.serviceClass || 'Standard',
+          fullRouteFare: route.price,
+          seatNumbers: Array.from({ length: totalSeats }, (_, index) => String(index + 1)),
+        }];
+    const classBySeat = new Map<string, (typeof serviceClasses)[number]>();
+
+    for (const serviceClass of serviceClasses) {
+      for (const seatNumber of serviceClass.seatNumbers) {
+        classBySeat.set(seatNumber, serviceClass);
+      }
+    }
 
     for (let i = 1; i <= totalSeats; i++) {
       const seatNumber = i.toString();
@@ -979,10 +1066,26 @@ router.get('/route/:routeId/seats', async (req: Request, res: Response) => {
       totalSeats,
       availableSeats,
       bookedSeats,
-      seatMap: Array.from({ length: totalSeats }, (_, i) => ({
-        seatNumber: (i + 1).toString(),
-        isAvailable: !bookedSeats.includes((i + 1).toString())
-      }))
+      serviceClasses: serviceClasses.map((serviceClass) => ({
+        id: serviceClass.id,
+        name: serviceClass.name,
+        fullRouteFare: serviceClass.fullRouteFare,
+        seatNumbers: serviceClass.seatNumbers,
+        availableSeatCount: serviceClass.seatNumbers.filter(
+          (seatNumber) => !bookedSeats.includes(seatNumber)
+        ).length,
+      })),
+      seatMap: Array.from({ length: totalSeats }, (_, i) => {
+        const seatNumber = (i + 1).toString();
+        const serviceClass = classBySeat.get(seatNumber);
+        return {
+          seatNumber,
+          isAvailable: !bookedSeats.includes(seatNumber),
+          serviceClassId: serviceClass?.id ?? null,
+          serviceClassName: serviceClass?.name ?? null,
+          fullRouteFare: serviceClass?.fullRouteFare ?? null,
+        };
+      })
     });
   } catch (error) {
     console.error('Error fetching seat availability:', error);

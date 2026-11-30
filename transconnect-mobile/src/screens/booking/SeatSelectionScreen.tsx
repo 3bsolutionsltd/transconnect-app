@@ -10,11 +10,22 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { bookingsApi } from '../../services/api';
+
+interface ServiceClass {
+  id: string | null;
+  name: string;
+  fullRouteFare: number;
+  seatNumbers: string[];
+}
 
 interface Seat {
   number: string;
   status: 'available' | 'booked' | 'selected';
   position: { row: number; col: number };
+  serviceClassId: string | null;
+  serviceClassName: string;
+  fullRouteFare: number;
 }
 
 export default function SeatSelectionScreen({ route, navigation }: any) {
@@ -22,6 +33,8 @@ export default function SeatSelectionScreen({ route, navigation }: any) {
   const [seats, setSeats] = useState<Seat[]>([]);
   const [selectedSeats, setSelectedSeats] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [availabilityError, setAvailabilityError] = useState('');
+  const [serviceClasses, setServiceClasses] = useState<ServiceClass[]>([]);
 
   useEffect(() => {
     initializeSeats();
@@ -34,35 +47,63 @@ export default function SeatSelectionScreen({ route, navigation }: any) {
     return unsubscribe;
   }, [navigation]);
 
-  const initializeSeats = () => {
-    const capacity = routeData?.bus?.capacity || 45;
-    // Get array of booked seat numbers from API
-    const bookedSeatNumbers = routeData?.availability?.bookedSeatNumbers || [];
-    const seatsPerRow = 4;
-    const rows = Math.ceil(capacity / seatsPerRow);
-    
-    const seatArray: Seat[] = [];
-    let seatNumber = 1;
-    
-    for (let row = 0; row < rows; row++) {
-      for (let col = 0; col < seatsPerRow; col++) {
-        if (seatNumber <= capacity) {
-          // Check if this seat number is in the booked seats array
-          const isBooked = bookedSeatNumbers.includes(seatNumber.toString()) || 
-                          bookedSeatNumbers.includes(seatNumber);
-          
-          seatArray.push({
-            number: seatNumber.toString(),
-            status: isBooked ? 'booked' : 'available',
-            position: { row, col },
-          });
-          seatNumber++;
-        }
+  const initializeSeats = async () => {
+    setLoading(true);
+    setAvailabilityError('');
+
+    try {
+      const response = await bookingsApi.getSeatAvailability(routeData.id, searchParams.date);
+      const availability = response.data;
+      const capacity = Number(availability.totalSeats || routeData?.bus?.capacity || 0);
+      if (!Number.isInteger(capacity) || capacity < 1) {
+        throw new Error('Seat capacity is unavailable for this route.');
       }
+
+      const rawClasses = availability.serviceClasses || routeData.serviceClasses || [];
+      const configuredClasses: ServiceClass[] = rawClasses.map((serviceClass: any) => ({
+        id: serviceClass.id || null,
+        name: serviceClass.name || 'Standard',
+        fullRouteFare: Number(serviceClass.fullRouteFare || routeData.price),
+        seatNumbers: serviceClass.seatNumbers
+          || serviceClass.seats?.map((seat: any) => String(seat.seatNumber))
+          || [],
+      }));
+      const classes = configuredClasses.length > 0
+        ? configuredClasses
+        : [{
+            id: null,
+            name: routeData.serviceClass || 'Standard',
+            fullRouteFare: Number(routeData.price),
+            seatNumbers: Array.from({ length: capacity }, (_, index) => String(index + 1)),
+          }];
+      const classBySeat = new Map<string, ServiceClass>();
+      classes.forEach((serviceClass) => {
+        serviceClass.seatNumbers.forEach((number) => classBySeat.set(String(number), serviceClass));
+      });
+
+      const bookedSeatNumbers = new Set((availability.bookedSeats || []).map(String));
+      const seatsPerRow = 4;
+      const seatArray: Seat[] = Array.from({ length: capacity }, (_, index) => {
+        const seatNumber = String(index + 1);
+        const serviceClass = classBySeat.get(seatNumber) || classes[0];
+        return {
+          number: seatNumber,
+          status: bookedSeatNumbers.has(seatNumber) ? 'booked' : 'available',
+          position: { row: Math.floor(index / seatsPerRow), col: index % seatsPerRow },
+          serviceClassId: serviceClass.id,
+          serviceClassName: serviceClass.name,
+          fullRouteFare: serviceClass.fullRouteFare,
+        };
+      });
+
+      setServiceClasses(classes);
+      setSeats(seatArray);
+    } catch (error) {
+      setSeats([]);
+      setAvailabilityError(error instanceof Error ? error.message : 'Unable to load current seat availability.');
+    } finally {
+      setLoading(false);
     }
-    
-    setSeats(seatArray);
-    setLoading(false);
   };
 
   const handleSeatPress = (seatNumber: string) => {
@@ -105,13 +146,29 @@ export default function SeatSelectionScreen({ route, navigation }: any) {
       return;
     }
 
+    const seatClassIds: Record<string, string> = {};
+    for (const seatNumber of selectedSeats) {
+      const serviceClassId = seats.find((seat) => seat.number === seatNumber)?.serviceClassId;
+      if (serviceClassId) {
+        seatClassIds[seatNumber] = serviceClassId;
+      }
+    }
     navigation.navigate('Payment', {
       route: routeData,
       passengers,
       searchParams,
       selectedSeats: selectedSeats.sort((a, b) => parseInt(a) - parseInt(b)),
-      totalAmount: routeData.price * passengers,
+      seatClassIds,
+      totalAmount: selectedSeats.reduce((total, seatNumber) => total + getSeatFare(seatNumber), 0),
     });
+  };
+
+  const getSeatFare = (seatNumber: string) => {
+    const seat = seats.find((item) => item.number === seatNumber);
+    const baseRouteFare = Number(routeData.baseRouteFare || routeData.price || 0);
+    const segmentFare = Number(routeData.price || 0);
+    if (!seat || baseRouteFare <= 0) return segmentFare;
+    return Math.round((segmentFare * seat.fullRouteFare) / baseRouteFare);
   };
 
   const renderSeat = (seat: Seat) => {
@@ -154,6 +211,9 @@ export default function SeatSelectionScreen({ route, navigation }: any) {
           { color: seat.status === 'available' ? '#4B5563' : '#FFFFFF' }
         ]}>
           {seat.number}
+        </Text>
+        <Text style={styles.serviceClassLabel} numberOfLines={1}>
+          {seat.serviceClassName}
         </Text>
       </TouchableOpacity>
     );
@@ -213,15 +273,31 @@ export default function SeatSelectionScreen({ route, navigation }: any) {
           </Text>
           <Text style={styles.busInfo}>{routeData.bus.plateNumber}</Text>
         </View>
+        <View style={styles.classList}>
+          {serviceClasses.map((serviceClass) => (
+            <Text key={serviceClass.id || serviceClass.name} style={styles.classItem}>
+              {serviceClass.name}: UGX {serviceClass.fullRouteFare.toLocaleString()}
+            </Text>
+          ))}
+        </View>
         <View style={styles.selectionInfo}>
           <Text style={styles.selectionText}>
             Selected: {selectedSeats.length} / {passengers}
           </Text>
           <Text style={styles.priceText}>
-            UGX {(routeData.price * selectedSeats.length).toLocaleString()}
+            UGX {selectedSeats.reduce((total, seatNumber) => total + getSeatFare(seatNumber), 0).toLocaleString()}
           </Text>
         </View>
       </View>
+
+      {!!availabilityError && (
+        <View style={styles.availabilityError}>
+          <Text style={styles.availabilityErrorText}>{availabilityError}</Text>
+          <TouchableOpacity onPress={initializeSeats}>
+            <Text style={styles.retryText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       <ScrollView style={styles.scrollView}>
         {/* Legend */}
@@ -330,6 +406,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 12,
   },
+  classList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 12,
+  },
+  classItem: {
+    overflow: 'hidden',
+    borderRadius: 12,
+    backgroundColor: '#EFF6FF',
+    color: '#1D4ED8',
+    fontSize: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
   routeText: {
     fontSize: 16,
     fontWeight: '600',
@@ -429,6 +520,31 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     marginTop: 2,
+  },
+  serviceClassLabel: {
+    maxWidth: 46,
+    fontSize: 8,
+    color: '#4B5563',
+  },
+  availabilityError: {
+    marginHorizontal: 20,
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 8,
+    backgroundColor: '#FEF2F2',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  availabilityErrorText: {
+    flex: 1,
+    color: '#B91C1C',
+    fontSize: 13,
+  },
+  retryText: {
+    color: '#1D4ED8',
+    fontWeight: '600',
+    marginLeft: 12,
   },
   summaryCard: {
     backgroundColor: '#FFFFFF',

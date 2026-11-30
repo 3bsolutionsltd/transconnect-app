@@ -47,7 +47,7 @@ Route: ${booking.route?.origin || booking.boardingStop} → ${booking.route?.des
 Date: ${format(new Date(booking.travelDate), 'MMM dd, yyyy')}
 Time: ${booking.route?.departureTime || 'TBA'}
 Amount: UGX ${(booking.totalAmount || 0).toLocaleString()}
-Status: ${getStatusText(booking.status)}`;
+${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''}Status: ${getStatusText(booking.status)}`;
 
       await Share.share({
         message,
@@ -210,6 +210,21 @@ Status: ${getStatusText(booking.status)}`;
                   <Text style={styles.detailValue}>{booking.passengerCount || booking.seats?.length || 1}</Text>
                 </View>
               </View>
+
+              {booking.serviceClassName && (
+                <View style={styles.detailItem}>
+                  <Ionicons name="star-outline" size={20} color="#6B7280" />
+                  <View style={styles.detailContent}>
+                    <Text style={styles.detailLabel}>Service Class</Text>
+                    <Text style={styles.detailValue}>
+                      {booking.serviceClassName}
+                      {booking.serviceClassFare != null
+                        ? ` · UGX ${Number(booking.serviceClassFare).toLocaleString()}`
+                        : ''}
+                    </Text>
+                  </View>
+                </View>
+              )}
 
               <View style={styles.detailItem}>
                 <Ionicons name="card-outline" size={20} color="#6B7280" />

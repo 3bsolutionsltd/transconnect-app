@@ -1,13 +1,12 @@
 'use client';
 import React from 'react';
 import { Armchair, XCircle } from 'lucide-react';
-
-type SeatType = 'regular' | 'window' | 'aisle' | 'premium';
+import { RouteServiceClassOption } from '@/lib/routeServiceClassPricing';
 
 interface Seat {
   number: string;
-  type: SeatType;
   isBooked: boolean;
+  serviceClass: RouteServiceClassOption | null;
 }
 
 type Props = {
@@ -16,42 +15,32 @@ type Props = {
   selectedSeats?: string[];
   maxSeats?: number;
   onSelect: (seats: string[]) => void;
+  serviceClasses?: RouteServiceClassOption[];
 };
 
-export default function SeatMap({ capacity, bookedSeats = [], selectedSeats = [], maxSeats = 4, onSelect }: Props) {
+export default function SeatMap({
+  capacity,
+  bookedSeats = [],
+  selectedSeats = [],
+  maxSeats = 4,
+  onSelect,
+  serviceClasses = [],
+}: Props) {
   const normalizedCapacity = Number.isFinite(Number(capacity)) && Number(capacity) > 0
     ? Math.floor(Number(capacity))
     : 0;
 
-  // Generate seats with types
   const generateSeats = (): Seat[] => {
     const seats: Seat[] = [];
     
     for (let i = 1; i <= normalizedCapacity; i++) {
       const seatNumber = i.toString();
-      let seatType: SeatType = 'regular';
-      
-      // Determine seat type based on position
-      const row = Math.ceil(i / 4);
-      const position = i % 4 || 4;
-      
-      // Front 2 rows are premium
-      if (row <= 2) {
-        seatType = 'premium';
-      }
-      // Window seats (positions 1 and 4)
-      else if (position === 1 || position === 4) {
-        seatType = 'window';
-      }
-      // Aisle seats (positions 2 and 3)
-      else {
-        seatType = 'aisle';
-      }
+      const serviceClass = serviceClasses.find((item) => item.seatNumbers.includes(seatNumber)) || null;
       
       seats.push({
         number: seatNumber,
-        type: seatType,
         isBooked: bookedSeats.includes(seatNumber),
+        serviceClass,
       });
     }
     
@@ -116,6 +105,17 @@ export default function SeatMap({ capacity, bookedSeats = [], selectedSeats = []
         </div>
       </div>
 
+      {serviceClasses.length > 0 && (
+        <div className="flex flex-wrap justify-center gap-2" aria-label="Available service classes">
+          {serviceClasses.map((serviceClass) => (
+            <div key={serviceClass.id || serviceClass.name} className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs text-blue-900">
+              <span className="font-semibold">{serviceClass.name}</span>
+              <span className="ml-2">UGX {serviceClass.fullRouteFare.toLocaleString()}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Seat Grid */}
       <div className="max-w-lg mx-auto">
         <div className="text-xs text-gray-500 text-center mb-3">Tap a seat to select or deselect. Maximum {maxSeats} seats.</div>
@@ -138,7 +138,8 @@ export default function SeatMap({ capacity, bookedSeats = [], selectedSeats = []
                       type="button"
                       disabled={seat.isBooked}
                       onClick={() => handleSeatClick(seat.number)}
-                      aria-label={`Seat ${seat.number}`}
+                      aria-label={`Seat ${seat.number}${seat.serviceClass ? `, ${seat.serviceClass.name}, UGX ${seat.serviceClass.fullRouteFare}` : ''}`}
+                      title={seat.serviceClass ? `${seat.serviceClass.name} - UGX ${seat.serviceClass.fullRouteFare.toLocaleString()}` : undefined}
                       className={`
                         relative h-14 w-14 rounded-xl font-semibold text-xs transition-all duration-200 shadow-sm
                         ${getSeatStyles(seat)}
@@ -152,6 +153,11 @@ export default function SeatMap({ capacity, bookedSeats = [], selectedSeats = []
                           <rect x="15" y="18" width="2" height="3" rx="1" fill="currentColor" opacity="0.8" />
                         </svg>
                         <span className="font-bold">{seat.number}</span>
+                        {seat.serviceClass && (
+                          <span className="max-w-12 truncate text-[8px] font-medium uppercase">
+                            {seat.serviceClass.name}
+                          </span>
+                        )}
                       </div>
 
                       {selectedSeats.includes(seat.number) && (
@@ -177,7 +183,8 @@ export default function SeatMap({ capacity, bookedSeats = [], selectedSeats = []
                       type="button"
                       disabled={seat.isBooked}
                       onClick={() => handleSeatClick(seat.number)}
-                      aria-label={`Seat ${seat.number}`}
+                      aria-label={`Seat ${seat.number}${seat.serviceClass ? `, ${seat.serviceClass.name}, UGX ${seat.serviceClass.fullRouteFare}` : ''}`}
+                      title={seat.serviceClass ? `${seat.serviceClass.name} - UGX ${seat.serviceClass.fullRouteFare.toLocaleString()}` : undefined}
                       className={`
                         relative h-14 w-14 rounded-xl font-semibold text-xs transition-all duration-200 shadow-sm
                         ${getSeatStyles(seat)}
@@ -191,6 +198,11 @@ export default function SeatMap({ capacity, bookedSeats = [], selectedSeats = []
                           <rect x="15" y="18" width="2" height="3" rx="1" fill="currentColor" opacity="0.8" />
                         </svg>
                         <span className="font-bold">{seat.number}</span>
+                        {seat.serviceClass && (
+                          <span className="max-w-12 truncate text-[8px] font-medium uppercase">
+                            {seat.serviceClass.name}
+                          </span>
+                        )}
                       </div>
 
                       {selectedSeats.includes(seat.number) && (
@@ -246,7 +258,9 @@ export default function SeatMap({ capacity, bookedSeats = [], selectedSeats = []
         </div>
 
         <div className="mt-3 pt-3 border-t border-gray-200">
-          <p className="text-xs text-gray-600 mb-2">All seats are charged at the same route fare.</p>
+          {serviceClasses.length > 0 && (
+            <p className="text-xs text-gray-600 mb-2">Seat labels show the class and full-route fare. Segment fares are adjusted for the selected class.</p>
+          )}
           <div className="flex items-center justify-between text-xs text-gray-600 mb-2">
             <span>Total Seats: {normalizedCapacity}</span>
             <span>Booked: {bookedSeats.length}</span>
@@ -275,6 +289,11 @@ export default function SeatMap({ capacity, bookedSeats = [], selectedSeats = []
                     <Armchair className="h-3.5 w-3.5" />
                     Seat {seatNumber}
                   </span>
+                  {serviceClasses.some((item) => item.seatNumbers.includes(seatNumber)) && (
+                    <span className="text-xs text-gray-600">
+                      {serviceClasses.find((item) => item.seatNumbers.includes(seatNumber))?.name}
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -290,7 +309,7 @@ export default function SeatMap({ capacity, bookedSeats = [], selectedSeats = []
             </button>
           </div>
 
-          <div className="text-center text-xs text-gray-600 mt-2">Uniform pricing applies to all selected seats.</div>
+          <div className="text-center text-xs text-gray-600 mt-2">The fare is based on each selected seat's service class.</div>
         </div>
       )}
 

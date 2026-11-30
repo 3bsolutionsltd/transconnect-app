@@ -574,7 +574,9 @@ export default function BookingsPage() {
                 </thead>
                 <tbody>
                   {pagedBookings.map((booking) => {
-                    const canTransfer = booking.status === 'CONFIRMED' || booking.status === 'PENDING';
+                    const canTransfer =
+                      booking.status === 'CONFIRMED' &&
+                      new Date(booking.travelDate) >= new Date();
                     const statusTone = getStatusChipMeta(booking);
                     const bookingCode = `#${String(booking.id || '').slice(-8).toUpperCase()}`;
                     const busModel = getBusModel(booking);
@@ -664,15 +666,12 @@ export default function BookingsPage() {
                             )}
 
                             {canTransfer && (
-                              <Link href={`/transfers/request?bookingId=${booking.id}`}>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-7 rounded-md border-[#d5c6f9] text-[#7c3aed] hover:bg-[#f7f2ff] px-2.5 text-[11px]"
-                                >
-                                  <ArrowLeftRight className="h-3.5 w-3.5 mr-1" />
-                                  Transfer
-                                </Button>
+                              <Link
+                                href={`/transfers/request?bookingId=${booking.id}`}
+                                className="inline-flex h-7 items-center rounded-md border border-[#d5c6f9] px-2.5 text-[11px] text-[#7c3aed] hover:bg-[#f7f2ff]"
+                              >
+                                <ArrowLeftRight className="mr-1 h-3.5 w-3.5" />
+                                Transfer
                               </Link>
                             )}
 

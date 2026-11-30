@@ -4,6 +4,7 @@ import { materializeLegacyViaRoutes } from '../services/routeSegmentService';
 import { authenticateToken } from '../middleware/auth';
 import { body, validationResult } from 'express-validator';
 import { requireFeature } from '../utils/feature-flags';
+import { normalizeServiceClasses, replaceServiceClasses } from '../services/routeServiceClass.service';
 
 const router = Router();
 
@@ -168,6 +169,7 @@ router.get('/analytics', authenticateToken, async (req: Request, res: Response) 
       include: {
         routes: {
           include: {
+            serviceClasses: { include: { seats: true } },
             bus: {
               select: {
                 capacity: true
@@ -665,7 +667,19 @@ router.post('/routes', [
       return res.status(403).json({ error: 'Only operators can create routes' });
     }
 
-    const { origin, destination, via, distance, duration, price, departureTime, busId, stops } = req.body;
+    const {
+      origin,
+      destination,
+      via,
+      distance,
+      duration,
+      price,
+      serviceClass,
+      serviceClasses: serviceClassBody,
+      departureTime,
+      busId,
+      stops,
+    } = req.body;
 
     // Find operator by user ID
     const operator = await prisma.operator.findUnique({
@@ -693,39 +707,67 @@ router.post('/routes', [
       return res.status(403).json({ error: 'Bus does not belong to operator' });
     }
 
+    let serviceClasses;
+    try {
+      serviceClasses = normalizeServiceClasses(
+        serviceClassBody,
+        bus.capacity,
+        serviceClass || 'Standard',
+        Number(price)
+      );
+    } catch (error) {
+      return res.status(400).json({
+        error: error instanceof Error ? error.message : 'Invalid service class configuration',
+      });
+    }
+
+    const defaultClass = serviceClasses.find(
+      (item) => item.name.toLocaleLowerCase() === String(serviceClass || 'Standard').trim().toLocaleLowerCase()
+    ) || serviceClasses[0];
+
     // Convert via array to string if needed
     const viaString = Array.isArray(via) ? via.join(', ') : (via || null);
 
     // Create route
-    const route = await prisma.route.create({
-      data: {
-        origin,
-        destination,
-        via: viaString,
-        distance,
-        duration,
-        price,
-        departureTime,
-        operatorId: operator.id,
-        busId,
-        active: true
-      },
-      include: {
-        bus: {
-          select: {
-            id: true,
-            plateNumber: true,
-            model: true,
-            capacity: true
-          }
+    const route = await prisma.$transaction(async (tx) => {
+      const createdRoute = await tx.route.create({
+        data: {
+          origin,
+          destination,
+          via: viaString,
+          distance,
+          duration,
+          price: defaultClass.fullRouteFare,
+          serviceClass: defaultClass.name,
+          departureTime,
+          operatorId: operator.id,
+          busId,
+          active: true
         },
-        operator: {
-          select: {
-            id: true,
-            companyName: true
+      });
+
+      await replaceServiceClasses(tx, createdRoute.id, serviceClasses);
+
+      return tx.route.findUniqueOrThrow({
+        where: { id: createdRoute.id },
+        include: {
+          serviceClasses: { include: { seats: true } },
+          bus: {
+            select: {
+              id: true,
+              plateNumber: true,
+              model: true,
+              capacity: true
+            }
+          },
+          operator: {
+            select: {
+              id: true,
+              companyName: true
+            }
           }
         }
-      }
+      });
     });
 
     if (viaString) {
