@@ -10,6 +10,8 @@ export interface MultiProviderSMSData {
   allowFallback?: boolean;
 }
 
+export type OtpDeliveryChannel = 'sms' | 'whatsapp';
+
 export interface SMSResult {
   success: boolean;
   messageId?: string;
@@ -146,13 +148,40 @@ export class MultiProviderSMSService {
 
   // Convenience methods that route intelligently
   public async sendOTP(phoneNumber: string, otp: string, type: 'registration' | 'login' = 'registration'): Promise<SMSResult> {
+    return this.sendOTPWithFallback(phoneNumber, otp, type, 'sms');
+  }
+
+  public async sendOTPWithFallback(
+    phoneNumber: string,
+    otp: string,
+    type: 'registration' | 'login' = 'registration',
+    preferredChannel: OtpDeliveryChannel = 'sms'
+  ): Promise<SMSResult & { channel?: OtpDeliveryChannel }> {
     const message = `Your TransConnect ${type} code is: ${otp}\n\nThis code expires in 10 minutes.\n\nDo not share this code with anyone.`;
-    
-    return this.sendSMS({
-      phoneNumber,
-      message,
-      preferredProvider: 'auto' // Let system decide best provider
-    });
+
+    const channels: OtpDeliveryChannel[] = preferredChannel === 'whatsapp'
+      ? ['whatsapp', 'sms']
+      : ['sms', 'whatsapp'];
+    let lastResult: SMSResult = { success: false, provider: channels[0], error: 'No delivery attempt made' };
+
+    for (const channel of channels) {
+      const result = channel === 'whatsapp'
+        ? await this.trySendWhatsApp(phoneNumber, message)
+        : await this.sendSMS({ phoneNumber, message, preferredProvider: 'auto' });
+
+      if (result.success) {
+        return { ...result, channel, fallbackUsed: channel !== preferredChannel };
+      }
+      lastResult = result;
+      console.warn(`⚠️ ${channel.toUpperCase()} OTP delivery failed; trying fallback channel.`);
+    }
+
+    return { ...lastResult, fallbackUsed: true };
+  }
+
+  private async trySendWhatsApp(phoneNumber: string, message: string): Promise<SMSResult> {
+    const result = await this.twilioService.sendWhatsApp(phoneNumber, message);
+    return { ...result, provider: 'Twilio WhatsApp', cost: 'USD ~0.005' };
   }
 
   public async sendBookingConfirmation(phoneNumber: string, bookingData: any): Promise<SMSResult> {
@@ -192,7 +221,7 @@ This message was routed automatically to the best provider for your region.
     return {
       esms: this.esmsService.getStatus(),
       twilio: this.twilioService.getStatus(),
-      routing: 'African numbers → eSMS Africa, Others → Twilio'
+      routing: 'SMS (eSMS Africa → Twilio) → WhatsApp (Twilio) fallback'
     };
   }
 

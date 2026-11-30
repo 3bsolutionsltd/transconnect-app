@@ -24,6 +24,7 @@ export default function PhoneLoginScreen({ navigation }: any) {
   // Step 1: phone entry  |  Step 2: OTP verification
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
   const [phone, setPhone] = useState('');
+  const [deliveryChannel, setDeliveryChannel] = useState<'sms' | 'whatsapp'>('sms');
   const [otp, setOtp] = useState<string[]>(Array(OTP_LENGTH).fill(''));
   const [loading, setLoading] = useState(false);
   const [resendTimer, setResendTimer] = useState(0);
@@ -45,7 +46,10 @@ export default function PhoneLoginScreen({ navigation }: any) {
     }
     setLoading(true);
     try {
-      const response = await apiClient.post('/auth/request-otp', { phoneNumber: cleaned });
+      const response = await apiClient.post('/auth/request-otp', {
+        phoneNumber: cleaned,
+        deliveryChannel,
+      });
       const normalizedPhone = response?.data?.phoneNumber;
       const deliveryInstruction = response?.data?.delivery?.instruction;
 
@@ -190,6 +194,25 @@ export default function PhoneLoginScreen({ navigation }: any) {
                 />
               </View>
 
+              <View style={styles.channelRow}>
+                <TouchableOpacity
+                  style={[styles.channelBtn, deliveryChannel === 'sms' && styles.channelBtnActive]}
+                  onPress={() => setDeliveryChannel('sms')}
+                  disabled={loading}
+                >
+                  <Ionicons name="chatbubble-outline" size={18} color={deliveryChannel === 'sms' ? '#2563EB' : '#6B7280'} />
+                  <Text style={[styles.channelText, deliveryChannel === 'sms' && styles.channelTextActive]}>SMS</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.channelBtn, deliveryChannel === 'whatsapp' && styles.channelBtnActive]}
+                  onPress={() => setDeliveryChannel('whatsapp')}
+                  disabled={loading}
+                >
+                  <Ionicons name="logo-whatsapp" size={18} color={deliveryChannel === 'whatsapp' ? '#2563EB' : '#6B7280'} />
+                  <Text style={[styles.channelText, deliveryChannel === 'whatsapp' && styles.channelTextActive]}>WhatsApp</Text>
+                </TouchableOpacity>
+              </View>
+
               <TouchableOpacity
                 style={[styles.primaryBtn, loading && styles.primaryBtnDisabled]}
                 onPress={handleRequestOTP}
@@ -300,6 +323,22 @@ const styles = StyleSheet.create({
   primaryBtnText: { fontSize: 16, fontWeight: '600', color: '#FFF' },
   switchBtn: { alignItems: 'center', paddingVertical: 8 },
   switchText: { fontSize: 14, color: '#6B7280', textDecorationLine: 'underline' },
+  channelRow: { flexDirection: 'row', gap: 10 },
+  channelBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#D1D5DB',
+    borderRadius: 10,
+    height: 46,
+    backgroundColor: '#FFF',
+  },
+  channelBtnActive: { borderColor: '#3B82F6', backgroundColor: '#EFF6FF' },
+  channelText: { fontSize: 14, color: '#6B7280' },
+  channelTextActive: { color: '#2563EB', fontWeight: '600' },
   otpRow: {
     flexDirection: 'row',
     justifyContent: 'center',

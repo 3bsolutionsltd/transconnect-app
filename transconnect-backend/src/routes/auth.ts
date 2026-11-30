@@ -622,6 +622,7 @@ router.post('/request-otp', [
     }
 
     const { phoneNumber } = req.body;
+    const requestedChannel = req.body.deliveryChannel === 'whatsapp' ? 'whatsapp' : 'sms';
 
     // Normalize phone number
     const phoneValidation = PhoneNormalizer.normalize(phoneNumber, 'UG');
@@ -648,9 +649,9 @@ router.post('/request-otp', [
     // Generate OTP
     const otpResult = await sendOtp(normalizedPhone);
     
-    // Send OTP via SMS
+    // Send OTP through the requested channel, then the alternate channel.
     const smsService = MultiProviderSMSService.getInstance();
-    const smsResult = await smsService.sendOTP(normalizedPhone, otpResult.otp, 'login');
+    const smsResult = await smsService.sendOTPWithFallback(normalizedPhone, otpResult.otp, 'login', requestedChannel);
     
     console.log(`📱 SMS Result: ${smsResult.success ? '✅' : '❌'} via ${smsResult.provider}`);
     if (smsResult.cost) console.log(`💰 Estimated cost: ${smsResult.cost}`);
@@ -679,22 +680,24 @@ router.post('/request-otp', [
       return res.status(500).json({
         error: 'Failed to send OTP',
         details: smsResult.error,
-        message: 'Unable to send OTP via SMS. Please try again later.'
+        message: 'Unable to send OTP by SMS or WhatsApp. Please try again later.'
       });
     }
 
     res.status(200).json({ 
       message: smsResult.success
-        ? 'OTP sent successfully'
-        : 'SMS delivery failed. OTP sent to your email instead.',
+        ? `OTP sent via ${smsResult.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}`
+        : 'SMS and WhatsApp delivery failed. OTP sent to your email instead.',
       phoneNumber: normalizedPhone,
       next_step: 'verify_otp',
       delivery: {
-        sms: smsResult.success,
+        sms: smsResult.success && smsResult.channel === 'sms',
+        whatsapp: smsResult.success && smsResult.channel === 'whatsapp',
         email: emailBackupSent,
         provider: smsResult.provider,
+        channel: smsResult.channel,
         instruction: smsResult.success
-          ? 'Please enter the 6-digit code sent to your phone'
+          ? `Please enter the 6-digit code sent to your ${smsResult.channel === 'whatsapp' ? 'WhatsApp' : 'phone'}`
           : 'SMS delivery failed. Please check your email for the 6-digit code.'
       }
     });

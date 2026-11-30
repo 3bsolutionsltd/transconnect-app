@@ -13,6 +13,7 @@ export default function PhoneOtpLoginPage() {
   const router = useRouter();
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
   const [phoneNumber, setPhoneNumber] = useState('');
+  const [deliveryChannel, setDeliveryChannel] = useState<'sms' | 'whatsapp'>('sms');
   const [otp, setOtp] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -27,7 +28,7 @@ export default function PhoneOtpLoginPage() {
 
     setLoading(true);
     try {
-      const result = await authApi.requestPhoneOtp(normalizedPhone(phoneNumber));
+      const result = await authApi.requestPhoneOtp(normalizedPhone(phoneNumber), deliveryChannel);
       toast.success(result?.message || 'OTP sent successfully');
       setStep('otp');
     } catch (error: any) {
@@ -118,6 +119,19 @@ export default function PhoneOtpLoginPage() {
                   className="tc-input"
                   required
                 />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                {(['sms', 'whatsapp'] as const).map((channel) => (
+                  <button
+                    key={channel}
+                    type="button"
+                    onClick={() => setDeliveryChannel(channel)}
+                    className={`tc-social-btn !h-12 ${deliveryChannel === channel ? '!border-[#57e0be] !text-[#192c45]' : ''}`}
+                  >
+                    {channel === 'sms' ? 'SMS' : 'WhatsApp'}
+                  </button>
+                ))}
               </div>
 
               <StyledButton

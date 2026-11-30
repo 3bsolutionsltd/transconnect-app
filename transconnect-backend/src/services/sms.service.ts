@@ -21,10 +21,12 @@ export class SMSService {
   private static instance: SMSService;
   private client: twilio.Twilio | null = null;
   private fromNumber: string;
+  private whatsappFrom: string;
   private isConfigured: boolean = false;
 
   private constructor() {
     this.fromNumber = process.env.TWILIO_PHONE_NUMBER || '';
+    this.whatsappFrom = process.env.TWILIO_WHATSAPP_FROM || '';
     this.initializeTwilio();
   }
 
@@ -40,7 +42,7 @@ export class SMSService {
       const accountSid = process.env.TWILIO_ACCOUNT_SID;
       const authToken = process.env.TWILIO_AUTH_TOKEN;
 
-      if (!accountSid || !authToken || !this.fromNumber) {
+      if (!accountSid || !authToken || (!this.fromNumber && !this.whatsappFrom)) {
         console.warn('Twilio configuration incomplete. SMS service will be disabled.');
         return;
       }
@@ -144,7 +146,7 @@ Contact support for rebooking assistance.`
       };
     }
 
-    if (!this.isConfigured || !this.client) {
+    if (!this.isConfigured || !this.client || !this.fromNumber) {
       console.log(`📱 SMS would be sent to ${data.phoneNumber}: ${data.message}`);
       return { 
         success: false, 
@@ -182,6 +184,38 @@ Contact support for rebooking assistance.`
         success: false,
         error: error.message || 'Failed to send SMS'
       };
+    }
+  }
+
+  public async sendWhatsApp(phoneNumber: string, message: string): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    const nodeEnv = process.env.NODE_ENV || 'development';
+    const isDemoMode = process.env.DEMO_MODE === 'true' || nodeEnv === 'development' || nodeEnv === 'test';
+
+    if (isDemoMode) {
+      console.log(`📱 [DEMO MODE] WhatsApp OTP to ${phoneNumber}:`);
+      console.log(`Message: ${message}`);
+      return { success: true, messageId: 'demo-whatsapp-' + Date.now() };
+    }
+
+    if (!this.isConfigured || !this.client || !this.whatsappFrom) {
+      return {
+        success: false,
+        error: 'WhatsApp service not configured. Check Twilio credentials and TWILIO_WHATSAPP_FROM.'
+      };
+    }
+
+    try {
+      const result = await this.client.messages.create({
+        body: message,
+        from: this.whatsappFrom.startsWith('whatsapp:') ? this.whatsappFrom : `whatsapp:${this.whatsappFrom}`,
+        to: `whatsapp:${this.formatPhoneNumber(phoneNumber)}`
+      });
+
+      console.log(`✅ WhatsApp message sent successfully! Message ID: ${result.sid}`);
+      return { success: true, messageId: result.sid };
+    } catch (error: any) {
+      console.error('❌ WhatsApp sending failed:', error);
+      return { success: false, error: error.message || 'Failed to send WhatsApp message' };
     }
   }
 
@@ -298,7 +332,7 @@ Time: ${new Date().toLocaleString()}`
     return {
       configured: this.isConfigured,
       fromNumber: this.fromNumber,
-      error: !this.isConfigured ? 'Check TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_PHONE_NUMBER environment variables' : undefined
+      error: !this.isConfigured ? 'Check TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and a Twilio SMS or WhatsApp sender' : undefined
     };
   }
 }
