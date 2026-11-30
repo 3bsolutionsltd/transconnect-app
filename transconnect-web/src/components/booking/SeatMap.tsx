@@ -154,7 +154,7 @@ export default function SeatMap({
                         </svg>
                         <span className="font-bold">{seat.number}</span>
                         {seat.serviceClass && (
-                          <span className="max-w-12 truncate text-[8px] font-medium uppercase">
+                          <span className="max-w-14 truncate text-[9px] font-medium uppercase">
                             {seat.serviceClass.name}
                           </span>
                         )}
@@ -199,7 +199,7 @@ export default function SeatMap({
                         </svg>
                         <span className="font-bold">{seat.number}</span>
                         {seat.serviceClass && (
-                          <span className="max-w-12 truncate text-[8px] font-medium uppercase">
+                          <span className="max-w-14 truncate text-[9px] font-medium uppercase">
                             {seat.serviceClass.name}
                           </span>
                         )}

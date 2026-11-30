@@ -294,14 +294,26 @@ export default function BookingForm({
         {selectedSeats.length > 0 && (
           <div className="bg-gray-50 border border-gray-200 rounded-lg p-4">
             <h4 className="text-sm font-medium text-gray-700 mb-3">
-              Selected Seats ({selectedSeats.length})
+              Selected tickets ({selectedSeats.length})
             </h4>
-            <div className="flex flex-wrap gap-2">
-              {selectedSeats.map((seat, index) => (
-                <span key={seat} className="bg-blue-100 text-blue-800 px-3 py-1 rounded-full text-sm font-medium">
-                  #{index + 1}: Seat {seat} · {getServiceClassForSeat(seat)?.name || 'Standard'}
-                </span>
-              ))}
+            <div className="space-y-2">
+              {selectedSeats.map((seat, index) => {
+                const serviceClass = getServiceClassForSeat(seat);
+                return (
+                  <div key={seat} className="flex items-center justify-between gap-3 rounded-md border border-gray-200 bg-white px-3 py-2">
+                    <div>
+                      <p className="text-sm font-medium text-gray-900">Ticket {index + 1} · Seat {seat}</p>
+                      <p className="text-sm text-gray-600">
+                        Ticket class: <span className="font-semibold text-gray-900">{serviceClass?.name || 'Standard'}</span>
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="text-sm font-semibold text-gray-900">UGX {getSeatFare(seat).toLocaleString()}</p>
+                      <p className="text-xs text-gray-500">per ticket</p>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -426,7 +438,7 @@ export default function BookingForm({
             <div className="space-y-2">
               {selectedSeats.map((seat, index) => (
                 <div key={`confirm-${seat}`} className="text-sm text-[#315d56]">
-                  Seat {seat} ({getServiceClassForSeat(seat)?.name || 'Standard'}): {passengerDetails[index]?.name || `Passenger ${index + 1}`}
+                  Seat {seat} · {getServiceClassForSeat(seat)?.name || 'Standard'} · UGX {getSeatFare(seat).toLocaleString()}: {passengerDetails[index]?.name || `Passenger ${index + 1}`}
                 </div>
               ))}
             </div>

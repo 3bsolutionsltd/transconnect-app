@@ -9,6 +9,7 @@ import { Bus as BusIcon, Clock, MapPin, Search, Star, Users } from 'lucide-react
 import { useSearchParams } from 'next/navigation';
 import { Section, Container, StyledCard, StyledButton } from '@/components/styled';
 import OperatorLogoBadge from '@/components/branding/OperatorLogoBadge';
+import { calculateServiceClassFare } from '@/lib/routeServiceClassPricing';
 
 function formatArrivalTime(departureTime: unknown, durationMinutes: unknown): string {
   if (typeof departureTime !== 'string' || !departureTime.trim()) return 'Not available';
@@ -38,6 +39,39 @@ function formatPrice(price: unknown): string {
   return Number.isFinite(numericPrice) && numericPrice >= 0
     ? numericPrice.toLocaleString()
     : 'Price unavailable';
+}
+
+function getTicketClassFares(route: any): Array<{ name: string; fare: number }> {
+  const segmentFare = Number(route?.price);
+  const baseRouteFare = Number(route?.baseRouteFare ?? route?.price);
+  if (!Number.isFinite(segmentFare) || !Number.isFinite(baseRouteFare)) return [];
+
+  const classes = Array.isArray(route?.serviceClasses) && route.serviceClasses.length > 0
+    ? route.serviceClasses
+    : [{
+        name: route?.serviceClass || 'Standard',
+        fullRouteFare: baseRouteFare,
+      }];
+
+  return classes
+    .map((serviceClass: any) => ({
+      name: String(serviceClass?.name || route?.serviceClass || 'Standard'),
+      fare: calculateServiceClassFare(
+        segmentFare,
+        baseRouteFare,
+        Number(serviceClass?.fullRouteFare ?? baseRouteFare)
+      ),
+    }))
+    .filter((serviceClass: { name: string; fare: number }) =>
+      serviceClass.name.trim().length > 0 &&
+      Number.isFinite(serviceClass.fare) &&
+      serviceClass.fare >= 0
+    );
+}
+
+function getStartingFare(route: any): number {
+  const classFares = getTicketClassFares(route).map(({ fare }) => fare);
+  return classFares.length > 0 ? Math.min(...classFares) : Number(route?.price || 0);
 }
 
 function SearchContent() {
@@ -144,7 +178,7 @@ function SearchContent() {
       setRoutes(normalizedRoutes);
 
       const prices = normalizedRoutes
-        .map((route: any) => Number(route?.price || 0))
+        .map((route: any) => getStartingFare(route))
         .filter((price: number) => Number.isFinite(price) && price > 0);
 
       if (prices.length > 0) {
@@ -196,7 +230,7 @@ function SearchContent() {
     }
 
     const filtered = routes.filter((route) => {
-      const withinPrice = Number(route.price || 0) <= effectiveMaxPrice;
+      const withinPrice = getStartingFare(route) <= effectiveMaxPrice;
       if (!withinPrice) return false;
 
       if (selectedAmenities.length > 0) {
@@ -223,7 +257,7 @@ function SearchContent() {
 
     const sorted = [...filtered].sort((a, b) => {
       if (sortBy === 'price') {
-        return Number(a.price || 0) - Number(b.price || 0);
+        return getStartingFare(a) - getStartingFare(b);
       }
 
       if (sortBy === 'departure') {
@@ -382,6 +416,8 @@ function SearchContent() {
                   const availableSeats = route.availability?.availableSeats;
                   const rating = route?.operator?.rating ?? route?.operatorInfo?.rating;
                   const reviewCount = route?.operator?.reviewCount ?? route?.operatorInfo?.reviewCount;
+                  const ticketClassFares = getTicketClassFares(route);
+                  const startingFare = getStartingFare(route);
 
                   return (
                 <StyledCard key={route.id} hover={false} className="!p-0 overflow-hidden">
@@ -432,8 +468,23 @@ function SearchContent() {
                       </div>
 
                       <div className="text-left xl:text-right">
-                        <p className="text-5xl sm:text-6xl font-black text-[#0f8c6b] leading-none">{formatPrice(route.price)}</p>
-                        <p className="text-xs uppercase text-[#8ca4c4] mt-1">UGX per seat</p>
+                        <p className="text-5xl sm:text-6xl font-black text-[#0f8c6b] leading-none">{formatPrice(startingFare)}</p>
+                        <p className="text-xs uppercase text-[#8ca4c4] mt-1">Lowest class fare · UGX per seat</p>
+                        {ticketClassFares.length > 0 && (
+                          <div className="mt-3">
+                            <p className="text-xs font-semibold text-[#425d83] mb-1">Ticket classes · fares for this journey</p>
+                            <div className="flex flex-wrap gap-1.5 xl:justify-end">
+                              {ticketClassFares.map((serviceClass) => (
+                                <span
+                                  key={`${serviceClass.name}-${serviceClass.fare}`}
+                                  className="inline-flex rounded-full border border-[#d6eee7] bg-[#f0fbf7] px-2 py-1 text-[11px] font-semibold text-[#176b55]"
+                                >
+                                  {serviceClass.name} · UGX {formatPrice(serviceClass.fare)}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                         <p className="text-xs text-[#8ca4c4] mt-2">{availableSeats !== undefined ? `${availableSeats} seats available` : 'Availability unavailable'}</p>
                       </div>
 

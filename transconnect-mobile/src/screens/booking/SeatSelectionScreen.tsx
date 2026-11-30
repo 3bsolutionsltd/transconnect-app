@@ -273,20 +273,29 @@ export default function SeatSelectionScreen({ route, navigation }: any) {
           </Text>
           <Text style={styles.busInfo}>{routeData.bus.plateNumber}</Text>
         </View>
-        <View style={styles.classList}>
-          {serviceClasses.map((serviceClass) => (
-            <Text key={serviceClass.id || serviceClass.name} style={styles.classItem}>
-              {serviceClass.name}: UGX {serviceClass.fullRouteFare.toLocaleString()}
-            </Text>
-          ))}
-        </View>
+        {serviceClasses.length > 0 && (
+          <>
+            <Text style={styles.classListHeading}>Available classes (full-route fares)</Text>
+            <View style={styles.classList}>
+              {serviceClasses.map((serviceClass) => (
+                <Text key={serviceClass.id || serviceClass.name} style={styles.classItem}>
+                  {serviceClass.name}: UGX {serviceClass.fullRouteFare.toLocaleString()}
+                </Text>
+              ))}
+            </View>
+          </>
+        )}
         <View style={styles.selectionInfo}>
-          <Text style={styles.selectionText}>
-            Selected: {selectedSeats.length} / {passengers}
-          </Text>
-          <Text style={styles.priceText}>
-            UGX {selectedSeats.reduce((total, seatNumber) => total + getSeatFare(seatNumber), 0).toLocaleString()}
-          </Text>
+          <View>
+            <Text style={styles.selectionText}>Selected tickets</Text>
+            <Text style={styles.selectionText}>{selectedSeats.length} / {passengers}</Text>
+          </View>
+          <View style={styles.totalPrice}>
+            <Text style={styles.selectionText}>Total ticket price</Text>
+            <Text style={styles.priceText}>
+              UGX {selectedSeats.reduce((total, seatNumber) => total + getSeatFare(seatNumber), 0).toLocaleString()}
+            </Text>
+          </View>
         </View>
       </View>
 
@@ -330,10 +339,23 @@ export default function SeatSelectionScreen({ route, navigation }: any) {
         {/* Selected Seats Summary */}
         {selectedSeats.length > 0 && (
           <View style={styles.summaryCard}>
-            <Text style={styles.summaryTitle}>Selected Seats</Text>
-            <Text style={styles.summarySeats}>
-              {selectedSeats.sort((a, b) => parseInt(a) - parseInt(b)).join(', ')}
-            </Text>
+            <Text style={styles.summaryTitle}>Selected tickets and class</Text>
+            {selectedSeats.map((seatNumber, index) => {
+              const seat = seats.find((item) => item.number === seatNumber);
+              return (
+                <View key={seatNumber} style={styles.summaryRow}>
+                  <View>
+                    <Text style={styles.summarySeat}>Ticket {index + 1} · Seat {seatNumber}</Text>
+                    <Text style={styles.summaryClassLabel}>Ticket class</Text>
+                    <Text style={styles.summaryClass}>{seat?.serviceClassName || 'Standard'}</Text>
+                  </View>
+                  <View style={styles.summaryFare}>
+                    <Text style={styles.summaryPrice}>UGX {getSeatFare(seatNumber).toLocaleString()}</Text>
+                    <Text style={styles.summaryFareLabel}>per ticket</Text>
+                  </View>
+                </View>
+              );
+            })}
           </View>
         )}
       </ScrollView>
@@ -412,6 +434,12 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 12,
   },
+  classListHeading: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#4B5563',
+    marginBottom: 8,
+  },
   classItem: {
     overflow: 'hidden',
     borderRadius: 12,
@@ -437,6 +465,9 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     borderTopWidth: 1,
     borderTopColor: '#F3F4F6',
+  },
+  totalPrice: {
+    alignItems: 'flex-end',
   },
   selectionText: {
     fontSize: 14,
@@ -562,10 +593,41 @@ const styles = StyleSheet.create({
     color: '#1F2937',
     marginBottom: 8,
   },
-  summarySeats: {
-    fontSize: 16,
-    color: '#10B981',
+  summaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#E5E7EB',
+  },
+  summarySeat: {
+    fontSize: 14,
     fontWeight: '600',
+    color: '#1F2937',
+  },
+  summaryClassLabel: {
+    marginTop: 4,
+    fontSize: 12,
+    color: '#6B7280',
+  },
+  summaryClass: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#047857',
+  },
+  summaryFare: {
+    alignItems: 'flex-end',
+  },
+  summaryPrice: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#1F2937',
+  },
+  summaryFareLabel: {
+    fontSize: 11,
+    color: '#6B7280',
   },
   footer: {
     backgroundColor: '#FFFFFF',
