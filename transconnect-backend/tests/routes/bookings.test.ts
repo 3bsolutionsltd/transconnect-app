@@ -93,7 +93,8 @@ const createTestRoute = () => ({
   operator: {
     id: 'test-operator-id',
     companyName: 'Test Transport'
-  }
+  },
+  serviceClasses: []
 });
 
 const createTestBooking = () => ({
@@ -299,6 +300,48 @@ describe('Booking Routes', () => {
         transactionId: 'CASH-123',
       }));
     });
+
+    it('caps a configured stop fare at the full-route fare', async () => {
+      const mockRoute = {
+        ...testRoute,
+        stops: [
+          { stopName: 'Kampala', order: 1, priceFromOrigin: 0 },
+          { stopName: 'Bombo', order: 2, priceFromOrigin: 10000 },
+        ],
+        bookings: [],
+      };
+      const createdBooking = {
+        ...testBooking,
+        totalAmount: testRoute.price,
+        route: { ...mockRoute, bus: testRoute.bus, operator: testRoute.operator },
+        user: { id: 'test-user-id', firstName: 'Test', lastName: 'User' },
+      };
+
+      mockPrisma.route.findUnique.mockResolvedValue(mockRoute);
+      mockPrisma.booking.findFirst.mockResolvedValue(null);
+      mockPrisma.booking.create.mockResolvedValue(createdBooking);
+      mockPrisma.booking.findMany.mockResolvedValue([createdBooking]);
+
+      const response = await request(app)
+        .post('/bookings')
+        .set('Authorization', `Bearer ${testToken}`)
+        .send({
+          ...validBookingData,
+          boardingStop: 'Kampala',
+          alightingStop: 'Bombo',
+        });
+
+      expect(response.status).toBe(201);
+      expect(response.body.summary.pricePerSeat).toBe(testRoute.price);
+      expect(response.body.summary.totalAmount).toBe(testRoute.price);
+      expect(mockPrisma.booking.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({
+          totalAmount: testRoute.price,
+          actualPrice: testRoute.price,
+        }),
+      }));
+    });
+
     it('should return 400 for missing required fields', async () => {
       const invalidData = { routeId: 'test-route-id' }; // missing seatNumbers and travelDate
 
@@ -337,11 +380,10 @@ describe('Booking Routes', () => {
     });
 
     it('should return 400 if seat is already booked', async () => {
-      const mockRoute = { ...testRoute, stops: [], bookings: [] };
       const existingBooking = { ...testBooking, status: 'CONFIRMED' };
+      const mockRoute = { ...testRoute, stops: [], bookings: [existingBooking] };
 
       mockPrisma.route.findUnique.mockResolvedValue(mockRoute);
-      mockPrisma.booking.findFirst.mockResolvedValue(existingBooking);
 
       const response = await request(app)
         .post('/bookings')

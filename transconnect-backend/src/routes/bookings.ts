@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
+import { capSegmentFare } from '../utils/routePricing';
 import { authenticateToken, canAccessAllOperationsBookings, getScopedOperatorIdsForUser } from '../middleware/auth';
 import { body, validationResult } from 'express-validator';
 import QRCode from 'qrcode';
@@ -844,7 +845,10 @@ router.post('/', [
           return res.status(400).json({ error: 'Boarding stop must be before alighting stop' });
         }
 
-        finalPrice = alighting.priceFromOrigin - boarding.priceFromOrigin;
+        finalPrice = capSegmentFare(
+          Number(alighting.priceFromOrigin) - Number(boarding.priceFromOrigin),
+          Number(route.price)
+        );
         bookingBoardingStop = boarding.stopName;
         bookingAlightingStop = alighting.stopName;
       }

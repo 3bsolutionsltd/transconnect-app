@@ -105,7 +105,7 @@ const AppStack = () => (
     <Stack.Screen 
       name="BookingConfirmation" 
       component={BookingConfirmationScreen}
-      options={{ title: 'Booking Confirmed' }}
+      options={{ title: 'Booking Details' }}
     />
     <Stack.Screen 
       name="TicketDetail" 

@@ -4,6 +4,7 @@ import { authenticateToken } from '../middleware/auth';
 import { searchRoutesWithSegments, materializeLegacyViaRoutes, syncStopsFromSegments } from '../services/routeSegmentService';
 import { osrmService } from '../services/osrm.service';
 import { normalizeServiceClasses, replaceServiceClasses } from '../services/routeServiceClass.service';
+import { capSegmentFare } from '../utils/routePricing';
 
 const router = Router();
 
@@ -652,7 +653,13 @@ router.get('/:id/stops', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Route not found' });
     }
 
-    res.json(route.stops);
+    res.json(route.stops.map((stop) => ({
+      ...stop,
+      priceFromOrigin: capSegmentFare(
+        Number(stop.priceFromOrigin),
+        Number(route.price)
+      ),
+    })));
   } catch (error) {
     console.error('Error fetching route stops:', error);
     res.status(500).json({ error: 'Failed to fetch route stops' });
@@ -698,7 +705,10 @@ router.get('/:id/stops/calculate-price', async (req: Request, res: Response) => 
     }
 
     const distance = alighting.distanceFromOrigin - boarding.distanceFromOrigin;
-    const price = alighting.priceFromOrigin - boarding.priceFromOrigin;
+    const price = capSegmentFare(
+      Number(alighting.priceFromOrigin) - Number(boarding.priceFromOrigin),
+      Number(route.price)
+    );
 
     res.json({
       boardingStop: boarding,
