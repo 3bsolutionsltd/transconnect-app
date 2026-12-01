@@ -17,6 +17,7 @@ ARG NEXT_PUBLIC_API_URL
 ARG NEXT_PUBLIC_SOCKET_URL
 ARG NEXT_PUBLIC_SITE_URL
 ARG NEXT_PUBLIC_ADMIN_URL
+ARG NEXT_BUILD_SKIP_LINT=false
 
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_SOCKET_URL=$NEXT_PUBLIC_SOCKET_URL
@@ -24,7 +25,11 @@ ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
 ENV NEXT_PUBLIC_ADMIN_URL=$NEXT_PUBLIC_ADMIN_URL
 
 # Build the application
-RUN npm run build
+RUN if [ "$NEXT_BUILD_SKIP_LINT" = "true" ]; then \
+      npx next build --no-lint; \
+    else \
+      npm run build; \
+    fi
 
 # Production runner stage
 FROM node:18-alpine AS runner
