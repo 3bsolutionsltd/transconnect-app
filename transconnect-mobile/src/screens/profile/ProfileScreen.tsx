@@ -20,11 +20,37 @@ export default function ProfileScreen({ navigation }: any) {
   // Fetch user's booking statistics
   const { data: bookings, isLoading } = useQuery({
     queryKey: ['my-bookings'],
+    enabled: !!user,
     queryFn: async () => {
       const response = await bookingsApi.getBookings();
       return response.data;
     },
   });
+
+  if (!user) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.guestContainer}>
+          <View style={styles.avatarContainer}>
+            <Ionicons name="person-outline" size={40} color="#FFFFFF" />
+          </View>
+          <Text style={styles.guestTitle}>Your TransConnect account</Text>
+          <Text style={styles.guestDescription}>
+            Sign in to view your tickets, manage your profile, and keep track of your trips.
+          </Text>
+          <TouchableOpacity style={styles.guestPrimaryButton} onPress={() => navigation.navigate('PhoneLogin')}>
+            <Text style={styles.guestPrimaryButtonText}>Continue with phone</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.guestSecondaryButton} onPress={() => navigation.navigate('Login')}>
+            <Text style={styles.guestSecondaryButtonText}>Sign in with email</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => navigation.navigate('Register')}>
+            <Text style={styles.guestRegisterText}>Create an account</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   const calculateStats = () => {
     if (!bookings || bookings.length === 0) {
@@ -213,6 +239,57 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#F3F4F6',
+  },
+  guestContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 28,
+  },
+  guestTitle: {
+    color: '#1F2937',
+    fontSize: 22,
+    fontWeight: '700',
+    marginBottom: 8,
+  },
+  guestDescription: {
+    color: '#6B7280',
+    fontSize: 15,
+    lineHeight: 22,
+    textAlign: 'center',
+    marginBottom: 24,
+  },
+  guestPrimaryButton: {
+    width: '100%',
+    alignItems: 'center',
+    backgroundColor: '#3B82F6',
+    borderRadius: 10,
+    paddingVertical: 14,
+    marginBottom: 10,
+  },
+  guestPrimaryButtonText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  guestSecondaryButton: {
+    width: '100%',
+    alignItems: 'center',
+    borderColor: '#3B82F6',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingVertical: 14,
+    marginBottom: 18,
+  },
+  guestSecondaryButtonText: {
+    color: '#2563EB',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  guestRegisterText: {
+    color: '#2563EB',
+    fontSize: 15,
+    fontWeight: '600',
   },
   scrollContainer: {
     flexGrow: 1,

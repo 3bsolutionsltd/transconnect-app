@@ -23,6 +23,8 @@ const mockPrisma = prisma as any;
 jest.mock('jsonwebtoken');
 const mockJwt = jwt as jest.Mocked<typeof jwt>;
 
+jest.mock('jwks-rsa', () => jest.fn());
+
 // Test data
 const createTestUser = () => ({
   id: 'test-user-id',
@@ -53,6 +55,7 @@ describe('Auth Middleware', () => {
     };
     nextFunction = jest.fn();
     jest.clearAllMocks();
+    (mockJwt.decode as jest.Mock).mockReturnValue(null);
   });
 
   describe('authenticateToken', () => {
@@ -176,6 +179,40 @@ describe('Auth Middleware', () => {
       expect(mockResponse.status).toHaveBeenCalledWith(401);
       expect(mockResponse.json).toHaveBeenCalledWith({ error: 'Access token required' });
       expect(nextFunction).not.toHaveBeenCalled();
+    });
+
+    it('should report missing Auth0 configuration instead of treating an Auth0 token as a legacy JWT', async () => {
+      const previousIssuer = process.env.AUTH0_ISSUER_URL;
+      const previousAudience = process.env.AUTH0_API_AUDIENCE;
+      process.env.AUTH0_ISSUER_URL = 'https://tenant.eu.auth0.com/';
+      delete process.env.AUTH0_API_AUDIENCE;
+      mockRequest.headers = { authorization: 'Bearer auth0-token' };
+      (mockJwt.decode as jest.Mock).mockReturnValue({
+        header: { alg: 'RS256' },
+        payload: { iss: 'https://tenant.eu.auth0.com/', sub: 'google-oauth2|subject' },
+        signature: 'signature',
+      });
+
+      try {
+        await authenticateToken(
+          mockRequest as Request,
+          mockResponse as Response,
+          nextFunction,
+        );
+
+        expect(mockResponse.status).toHaveBeenCalledWith(503);
+        expect(mockResponse.json).toHaveBeenCalledWith({
+          error: 'Auth0 issuer and API audience must be configured',
+          code: 'AUTH0_NOT_CONFIGURED',
+        });
+        expect(mockJwt.verify).not.toHaveBeenCalled();
+        expect(nextFunction).not.toHaveBeenCalled();
+      } finally {
+        if (previousIssuer === undefined) delete process.env.AUTH0_ISSUER_URL;
+        else process.env.AUTH0_ISSUER_URL = previousIssuer;
+        if (previousAudience === undefined) delete process.env.AUTH0_API_AUDIENCE;
+        else process.env.AUTH0_API_AUDIENCE = previousAudience;
+      }
     });
 
     it('should return 403 when token is invalid', async () => {

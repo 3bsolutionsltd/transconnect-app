@@ -198,6 +198,7 @@ export class NotificationService {
     seatNumber: string;
     amount: number;
     qrCode: string;
+    paymentStatus?: string;
   }): Promise<void> {
     await this.sendNotification({
       userId: bookingData.userId,
@@ -215,6 +216,7 @@ export class NotificationService {
         seatNumber: bookingData.seatNumber,
         amount: bookingData.amount.toString(),
         qrCode: bookingData.qrCode,
+        paymentStatus: bookingData.paymentStatus,
       },
     });
   }
@@ -364,6 +366,7 @@ export class NotificationService {
         seatNumber: data.data.seatNumber,
         amount: parseInt(data.data.amount),
         qrCode: data.data.qrCode,
+        paymentStatus: data.data.paymentStatus,
       });
     } else if (data.type === 'PAYMENT_SUCCESS' && data.data) {
       return await this.emailService.sendPaymentConfirmation(email, {

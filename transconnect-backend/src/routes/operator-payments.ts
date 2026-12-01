@@ -39,6 +39,22 @@ router.get('/pending-cash', authenticateToken, async (req: Request, res: Respons
         }
       },
       include: {
+        bookingOrder: {
+          include: {
+            bookings: {
+              select: {
+                id: true,
+                legType: true,
+                status: true,
+                travelDate: true,
+                seatNumber: true,
+                passengerFirstName: true,
+                passengerLastName: true,
+                route: { select: { origin: true, destination: true, departureTime: true } },
+              },
+            },
+          },
+        },
         booking: {
           include: {
             route: {
@@ -88,6 +104,13 @@ router.get('/pending-cash', authenticateToken, async (req: Request, res: Respons
           destination: payment.booking.route.destination,
           departureTime: payment.booking.route.departureTime
         },
+        order: payment.bookingOrder
+          ? {
+              id: payment.bookingOrder.id,
+              totalAmount: payment.bookingOrder.totalAmount,
+              legs: payment.bookingOrder.bookings,
+            }
+          : null,
         bus: {
           plateNumber: payment.booking.route.bus.plateNumber,
           model: payment.booking.route.bus.model
@@ -134,6 +157,11 @@ router.post('/:paymentId/process', [
     const payment = await prisma.payment.findUnique({
       where: { id: paymentId },
       include: {
+        bookingOrder: {
+          include: {
+            bookings: { select: { id: true, legType: true, status: true } },
+          },
+        },
         booking: {
           include: {
             route: {
@@ -164,32 +192,48 @@ router.post('/:paymentId/process', [
     const bookingStatus = action === 'confirm' ? 'CONFIRMED' : 'CANCELLED';
 
     // Update payment status
-    const updatedPayment = await prisma.payment.update({
-      where: { id: paymentId },
-      data: {
-        status: newStatus,
-        metadata: {
-          ...(payment.metadata as object || {}),
-          processedManually: true,
-          processedBy: operator.companyName,
-          processedAt: new Date().toISOString(),
-          operatorNotes: notes || '',
-          operatorAction: action
+    const updated = await prisma.$transaction(async (tx) => {
+      const updatedPayment = await tx.payment.update({
+        where: { id: paymentId },
+        data: {
+          status: newStatus,
+          metadata: {
+            ...(payment.metadata as object || {}),
+            processedManually: true,
+            processedBy: operator.companyName,
+            processedAt: new Date().toISOString(),
+            operatorNotes: notes || '',
+            operatorAction: action
+          }
         }
+      });
+      if (payment.bookingOrderId) {
+        await tx.bookingOrder.update({
+          where: { id: payment.bookingOrderId },
+          data: { paymentStatus: newStatus },
+        });
+        await tx.booking.updateMany({
+          where: { bookingOrderId: payment.bookingOrderId },
+          data: { status: bookingStatus },
+        });
+      } else {
+        await tx.booking.update({
+          where: { id: payment.bookingId },
+          data: { status: bookingStatus },
+        });
       }
-    });
-
-    // Update booking status
-    const updatedBooking = await prisma.booking.update({
-      where: { id: payment.bookingId },
-      data: { status: bookingStatus }
+      const updatedBooking = await tx.booking.findUnique({
+        where: { id: payment.bookingId },
+      });
+      return { updatedPayment, updatedBooking };
     });
 
     // Generate QR code if payment confirmed
     if (action === 'confirm') {
       try {
-        const qrCode = await generateBookingQRCode(payment.bookingId);
-        console.log(`Manual payment confirmed - QR code ${qrCode ? 'generated' : 'generation failed'} for booking ${payment.bookingId}`);
+        const bookingIds = payment.bookingOrder?.bookings.map((item) => item.id) || [payment.bookingId];
+        await Promise.all(bookingIds.map((id) => generateBookingQRCode(id)));
+        console.log(`Manual payment confirmed for ${bookingIds.length} booking(s)`);
       } catch (error) {
         console.error('Error generating QR code after manual payment confirmation:', error);
       }
@@ -225,14 +269,14 @@ router.post('/:paymentId/process', [
     res.json({
       message: `Payment ${action}ed successfully`,
       payment: {
-        id: updatedPayment.id,
-        status: updatedPayment.status,
-        reference: updatedPayment.reference,
+        id: updated.updatedPayment.id,
+        status: updated.updatedPayment.status,
+        reference: updated.updatedPayment.reference,
         processedAt: new Date().toISOString()
       },
       booking: {
-        id: updatedBooking.id,
-        status: updatedBooking.status
+        id: updated.updatedBooking?.id,
+        status: updated.updatedBooking?.status
       }
     });
   } catch (error) {

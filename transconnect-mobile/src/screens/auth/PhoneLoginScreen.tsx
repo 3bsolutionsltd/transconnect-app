@@ -18,8 +18,9 @@ import { useAuth } from '../../contexts/AuthContext';
 
 const OTP_LENGTH = 6;
 
-export default function PhoneLoginScreen({ navigation }: any) {
+export default function PhoneLoginScreen({ route, navigation }: any) {
   const { setAuthSession } = useAuth();
+  const isCheckout = route?.params?.checkout === true;
 
   // Step 1: phone entry  |  Step 2: OTP verification
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
@@ -125,16 +126,18 @@ export default function PhoneLoginScreen({ navigation }: any) {
       const { token, user, expiresAt, expiresIn, isNewUser } = response.data;
       
       await setAuthSession({ user, token, expiresAt, expiresIn });
-      
-      // Auth state will automatically switch to main app - no manual navigation needed
-      // Show welcome message for new users only
-      if (isNewUser) {
+
+      if (isCheckout) {
+        navigation.goBack();
+      } else {
+        navigation.reset({ index: 0, routes: [{ name: 'MainTabs' }] });
+      }
+      if (isNewUser && !isCheckout) {
         Alert.alert(
           'Welcome to TransConnect!',
           'Your account has been created successfully. You can now book bus tickets and rides.'
         );
       }
-      // Navigation will happen automatically via AuthContext state change
     } catch (err: any) {
       const msg =
         err?.response?.data?.error ||
@@ -169,7 +172,7 @@ export default function PhoneLoginScreen({ navigation }: any) {
               <Ionicons name="phone-portrait-outline" size={36} color="#3B82F6" />
             </View>
             <Text style={styles.title}>
-              {step === 'phone' ? 'Phone Login' : 'Enter OTP'}
+              {step === 'phone' ? (isCheckout ? 'Verify your phone' : 'Phone Login') : 'Enter OTP'}
             </Text>
             <Text style={styles.subtitle}>
               {step === 'phone'

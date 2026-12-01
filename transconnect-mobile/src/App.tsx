@@ -106,8 +106,8 @@ const errorStyles = StyleSheet.create({
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
-  const notificationListener = useRef<Notifications.Subscription>();
-  const responseListener = useRef<Notifications.Subscription>();
+  const notificationListener = useRef<Notifications.Subscription | null>(null);
+  const responseListener = useRef<Notifications.Subscription | null>(null);
 
   const handleSplashFinish = useCallback(() => {
     console.log('🎬 Splash finish called, transitioning to main app...');

@@ -21,6 +21,11 @@ export default function TicketDetailScreen({ route, navigation }: any) {
   const { booking } = route.params;
   const viewShotRef = useRef<ViewShot>(null);
   const isBookingConfirmed = booking.status === 'CONFIRMED' || booking.status === 'COMPLETED';
+  const paymentMethod = booking.payment?.method || booking.bookingOrder?.payment?.method;
+  const paymentStatus = booking.payment?.status
+    || booking.bookingOrder?.payment?.status
+    || booking.bookingOrder?.paymentStatus;
+  const isPaymentCompleted = paymentStatus === 'COMPLETED';
 
   const getStatusColor = (status: string) => {
     switch (status.toUpperCase()) {
@@ -42,6 +47,7 @@ export default function TicketDetailScreen({ route, navigation }: any) {
   const handleShare = async () => {
     try {
       const message = `TransConnect Ticket
+Passenger: ${[booking.passengerFirstName || booking.user?.firstName, booking.passengerLastName || booking.user?.lastName].filter(Boolean).join(' ') || 'Passenger'}
 Booking ID: ${booking.id.slice(0, 8)}
 Route: ${booking.route?.origin || booking.boardingStop} → ${booking.route?.destination || booking.alightingStop}
 Date: ${format(new Date(booking.travelDate), 'MMM dd, yyyy')}
@@ -60,13 +66,14 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
 
   const handleDownload = async () => {
     try {
-      if (!viewShotRef.current) {
+      const viewShot = viewShotRef.current;
+      if (!viewShot || typeof viewShot.capture !== 'function') {
         Alert.alert('Error', 'Unable to capture ticket. Please try again.');
         return;
       }
 
       // Capture the ticket as an image
-      const uri = await viewShotRef.current.capture();
+      const uri = await viewShot.capture();
       
       // Create a filename with booking ID
       const filename = `TransConnect_Ticket_${booking.id.slice(0, 8)}.jpg`;
@@ -110,6 +117,9 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
   const qrData = JSON.stringify({
     bookingId: booking.id,
     userId: booking.userId,
+    passengerName: [booking.passengerFirstName || booking.user?.firstName, booking.passengerLastName || booking.user?.lastName]
+      .filter(Boolean)
+      .join(' '),
     routeId: booking.routeId,
     travelDate: booking.travelDate,
     seats: booking.seats || booking.passengerCount,
@@ -206,8 +216,12 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
               <View style={styles.detailItem}>
                 <Ionicons name="people-outline" size={20} color="#6B7280" />
                 <View style={styles.detailContent}>
-                  <Text style={styles.detailLabel}>Passengers</Text>
-                  <Text style={styles.detailValue}>{booking.passengerCount || booking.seats?.length || 1}</Text>
+                  <Text style={styles.detailLabel}>Passenger</Text>
+                  <Text style={styles.detailValue}>
+                    {[booking.passengerFirstName || booking.user?.firstName, booking.passengerLastName || booking.user?.lastName]
+                      .filter(Boolean)
+                      .join(' ') || 'Passenger'}
+                  </Text>
                 </View>
               </View>
 
@@ -229,7 +243,7 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
               <View style={styles.detailItem}>
                 <Ionicons name="card-outline" size={20} color="#6B7280" />
                 <View style={styles.detailContent}>
-                  <Text style={styles.detailLabel}>{isBookingConfirmed ? 'Amount Paid' : 'Amount Due'}</Text>
+                  <Text style={styles.detailLabel}>{isPaymentCompleted ? 'Amount Paid' : 'Amount Due'}</Text>
                   <Text style={styles.detailValue}>UGX {(booking.totalAmount || 0).toLocaleString()}</Text>
                 </View>
               </View>
@@ -239,7 +253,7 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
                 <View style={styles.detailContent}>
                   <Text style={styles.detailLabel}>Payment Method</Text>
                   <Text style={styles.detailValue}>
-                    {booking.paymentMethod === 'CASH' ? 'Cash/Over the Counter' : booking.paymentMethod?.replace(/_/g, ' ')}
+                    {paymentMethod === 'CASH' ? 'Cash/Over the Counter' : paymentMethod?.replace(/_/g, ' ')}
                   </Text>
                 </View>
               </View>

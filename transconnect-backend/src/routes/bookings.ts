@@ -6,6 +6,7 @@ import { body, validationResult } from 'express-validator';
 import QRCode from 'qrcode';
 import { NotificationService } from '../services/notification.service';
 import { calculateClassFare } from '../services/routeServiceClass.service';
+import { BookingLegInput, createReturnBookingOrder } from '../services/booking-order.service';
 
 const router = Router();
 const notificationService = NotificationService.getInstance();
@@ -441,6 +442,12 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
       where: { id: bookingId },
       include: {
         payment: true,
+        bookingOrder: {
+          include: {
+            bookings: true,
+            payment: true,
+          },
+        },
         route: { select: { operatorId: true } },
         user: { select: { firstName: true, lastName: true } },
       },
@@ -451,34 +458,57 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
       return res.status(403).json({ error: 'Booking is outside your operator scope' });
     }
 
-    if (booking.status !== 'PENDING') {
+    const order = booking.bookingOrder;
+    const groupBookings = order?.bookings || [booking];
+    const payment = booking.payment || order?.payment;
+    if (groupBookings.some((item: any) => item.status !== 'PENDING')) {
       return res.status(400).json({ error: 'Only pending bookings can be confirmed as cash' });
     }
 
-    if (booking.payment && booking.payment.method !== 'CASH') {
+    if (payment && payment.method !== 'CASH') {
       return res.status(400).json({ error: 'Only cash bookings can be confirmed with this action' });
     }
 
-    const paymentReference = booking.payment?.reference ||
+    const paymentReference = payment?.reference ||
       `CASH-${booking.id.slice(-6).toUpperCase()}-${Date.now().toString().slice(-6)}`;
+    const paymentBookingId = payment?.bookingId ||
+      groupBookings.find((item: any) => item.legType === 'OUTBOUND')?.id ||
+      booking.id;
 
-    await prisma.$transaction([
-      prisma.booking.update({ where: { id: bookingId }, data: { status: 'CONFIRMED' } }),
-      ...(booking.payment
-        ? [prisma.payment.update({ where: { id: booking.payment.id }, data: { status: 'COMPLETED' } })]
-        : [
-            prisma.payment.create({
-              data: {
-                bookingId: booking.id,
-                userId: booking.userId,
-                amount: booking.totalAmount,
-                method: 'CASH',
-                status: 'COMPLETED',
-                reference: paymentReference,
-              },
-            }),
-          ]),
-      prisma.bookingLedgerEntry.create({
+    await prisma.$transaction(async (tx) => {
+      if (order) {
+        await tx.bookingOrder.update({
+          where: { id: order.id },
+          data: { paymentStatus: 'COMPLETED' },
+        });
+        await tx.booking.updateMany({
+          where: { bookingOrderId: order.id, status: 'PENDING' },
+          data: { status: 'CONFIRMED' },
+        });
+      } else {
+        await tx.booking.update({ where: { id: bookingId }, data: { status: 'CONFIRMED' } });
+      }
+
+      if (payment) {
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: { status: 'COMPLETED' },
+        });
+      } else {
+        await tx.payment.create({
+          data: {
+            bookingId: paymentBookingId,
+            ...(order ? { bookingOrderId: order.id } : {}),
+            userId: booking.userId,
+            amount: order?.totalAmount ?? booking.totalAmount,
+            method: 'CASH',
+            status: 'COMPLETED',
+            reference: paymentReference,
+          },
+        });
+      }
+
+      await tx.bookingLedgerEntry.create({
         data: {
           bookingId: booking.id,
           actorUserId: requestUser.id,
@@ -487,15 +517,15 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
           actorRole: requestUser.role,
           note: 'Cash payment confirmed from operations bookings page',
         },
-      }),
-    ]);
+      });
+    });
 
     try {
       await notificationService.sendPaymentConfirmation({
         userId: booking.userId,
         bookingId: booking.id,
         passengerName: `${booking.user.firstName} ${booking.user.lastName}`,
-        amount: booking.totalAmount,
+        amount: order?.totalAmount ?? booking.totalAmount,
         method: 'Cash Payment',
         transactionId: paymentReference,
       });
@@ -718,6 +748,26 @@ router.get('/my-bookings', authenticateToken, async (req: Request, res: Response
             }
           }
         },
+        bookingOrder: {
+          include: {
+            payment: {
+              select: { amount: true, method: true, status: true, reference: true }
+            },
+            bookings: {
+              include: {
+                route: {
+                  include: {
+                    bus: { select: { plateNumber: true, model: true, capacity: true } },
+                    operator: { select: { companyName: true } },
+                  },
+                },
+              },
+            },
+          }
+        },
+        user: {
+          select: { firstName: true, lastName: true },
+        },
         payment: {
           select: {
             amount: true,
@@ -736,6 +786,37 @@ router.get('/my-bookings', authenticateToken, async (req: Request, res: Response
   } catch (error) {
     console.error('Error fetching bookings:', error);
     res.status(500).json({ error: 'Failed to fetch bookings' });
+  }
+});
+
+router.post('/round-trip', authenticateToken, async (req: Request, res: Response) => {
+  const { outbound, return: returnLeg } = req.body as {
+    outbound?: BookingLegInput;
+    return?: BookingLegInput;
+  };
+  if (!outbound || !returnLeg) {
+    return res.status(400).json({ error: 'Outbound and return legs are required' });
+  }
+
+  try {
+    const userId = (req as any).user.id as string;
+    const result = await prisma.$transaction(
+      (tx) => createReturnBookingOrder(tx, userId, outbound, returnLeg),
+      { isolationLevel: 'Serializable' }
+    );
+    res.status(201).json({
+      order: result.order,
+      bookings: result.bookings,
+      summary: {
+        totalAmount: result.order.totalAmount,
+        totalSeats: result.bookings.length,
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to create return booking';
+    const status = /required|invalid|unavailable|duplicate|reverse|after|select/i.test(message) ? 400 : 500;
+    console.error('Error creating return booking:', error);
+    res.status(status).json({ error: status === 400 ? message : 'Failed to create return booking' });
   }
 });
 
@@ -923,6 +1004,8 @@ router.post('/', [
           travelDate: new Date(travelDate),
           qrCode: '',  // updated below once we have the booking ID
           totalAmount: seatFare,
+          passengerFirstName: passenger.firstName,
+          passengerLastName: passenger.lastName,
           serviceClassId: selectedClass.id,
           serviceClassName: selectedClass.name,
           serviceClassFare: seatFare,
@@ -1175,6 +1258,12 @@ router.get('/:id', authenticateToken, async (req: Request, res: Response) => {
           }
         },
         payment: true,
+        bookingOrder: {
+          include: {
+            payment: true,
+            bookings: true,
+          },
+        },
         verification: true
       }
     });

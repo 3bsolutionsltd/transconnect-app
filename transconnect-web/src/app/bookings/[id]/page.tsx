@@ -348,7 +348,6 @@ export default function BookingDetailsPage() {
             <StyledCard hover={false} className="!p-4">
               <h4 className="font-bold text-[#14263f] mb-3">Manage Booking</h4>
               <div className="space-y-2">
-                <button className="w-full rounded-xl bg-[#f5efff] text-[#7c3aed] py-2.5 text-sm font-semibold">Transfer to Someone Else</button>
                 <button className="w-full rounded-xl bg-[#fff1f2] text-[#ef4444] py-2.5 text-sm font-semibold">Cancel Booking</button>
               </div>
             </StyledCard>

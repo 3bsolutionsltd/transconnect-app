@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { auth0 } from './lib/auth0'
 
-export function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   const hostname = request.headers.get('host') || ''
   const url = request.nextUrl.clone()
   const bareHost = hostname.split(':')[0]
@@ -40,8 +41,8 @@ export function middleware(request: NextRequest) {
     return NextResponse.redirect(redirectUrl, 301)
   }
 
-  // Default behavior - let DNS CNAME handle www redirect
-  return NextResponse.next()
+  // Default behavior - let DNS CNAME handle www redirect and Auth0 handle its routes.
+  return auth0.middleware(request)
 }
 
 export const config = {

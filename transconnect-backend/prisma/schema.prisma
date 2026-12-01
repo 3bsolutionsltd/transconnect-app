@@ -28,6 +28,15 @@ enum BookingStatus {
   COMPLETED
 }
 
+enum BookingOrderType {
+  RETURN
+}
+
+enum BookingLegType {
+  OUTBOUND
+  RETURN
+}
+
 enum PaymentStatus {
   PENDING
   COMPLETED
@@ -75,7 +84,9 @@ model User {
 
   // Relations
   roleDefinition          Role?                       @relation(fields: [roleId], references: [id], onDelete: SetNull)
+  externalIdentities      ExternalIdentity[]
   bookings                Booking[]
+  bookingOrders           BookingOrder[]
   rides                   Ride[]
   payments                Payment[]
   operator                Operator?
@@ -92,6 +103,23 @@ model User {
 
   @@index([roleId])
   @@map("users")
+}
+
+model ExternalIdentity {
+  id           String   @id @default(cuid())
+  userId       String
+  issuer       String
+  subject      String
+  provider     String
+  emailAtLink  String?
+  linkedAt     DateTime @default(now())
+  lastSeenAt   DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([issuer, subject])
+  @@index([userId])
+  @@map("external_identities")
 }
 
 model Role {
@@ -319,15 +347,36 @@ model RouteStop {
   @@map("route_stops")
 }
 
+model BookingOrder {
+  id            String            @id @default(cuid())
+  userId        String            @map("user_id")
+  type          BookingOrderType  @default(RETURN)
+  paymentStatus PaymentStatus     @default(PENDING) @map("payment_status")
+  totalAmount   Float             @map("total_amount")
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bookings Booking[]
+  payment  Payment?
+
+  @@index([userId, createdAt])
+  @@map("booking_orders")
+}
+
 model Booking {
   id            String        @id @default(cuid())
   userId        String
   routeId       String
+  bookingOrderId String?      @map("booking_order_id")
+  legType       BookingLegType? @map("leg_type")
   seatNumber    String
   travelDate    DateTime
   status        BookingStatus @default(PENDING)
   qrCode        String
   totalAmount   Float
+  passengerFirstName String?  @map("passenger_first_name")
+  passengerLastName  String?  @map("passenger_last_name")
   serviceClassId   String? @map("service_class_id")
   serviceClassName String? @map("service_class_name")
   serviceClassFare Float?  @map("service_class_fare")
@@ -340,6 +389,7 @@ model Booking {
   // Relations
   user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   route        Route                @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  bookingOrder BookingOrder?        @relation(fields: [bookingOrderId], references: [id], onDelete: Cascade)
   serviceClass RouteServiceClass?   @relation(fields: [serviceClassId], references: [id], onDelete: SetNull)
   payment      Payment?
   verification Verification?
@@ -397,6 +447,7 @@ model BookingLedgerEntry {
 model Payment {
   id            String        @id @default(cuid())
   bookingId     String        @unique
+  bookingOrderId String?      @unique @map("booking_order_id")
   userId        String
   amount        Float
   method        PaymentMethod
@@ -409,6 +460,7 @@ model Payment {
 
   // Relations
   booking     Booking      @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingOrder BookingOrder? @relation(fields: [bookingOrderId], references: [id], onDelete: SetNull)
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   webhookLogs WebhookLog[]
 

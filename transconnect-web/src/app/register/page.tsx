@@ -5,6 +5,7 @@ import { Eye, EyeOff, UserPlus, Mail, Lock, Phone, User, UserRound } from 'lucid
 import { StyledButton, Heading } from '@/components/styled';
 import TransConnectLogo from '@/components/branding/TransConnectLogo';
 import { COPYRIGHT_ATTRIBUTION } from '@/lib/links';
+import { getGoogleLoginUrl } from '@/lib/auth0-login';
 import { useRegister } from '@/hooks/useRegister';
 
 export default function RegisterPage() {
@@ -57,8 +58,15 @@ export default function RegisterPage() {
           </div>
 
           <div className="grid grid-cols-2 gap-3 mb-4">
-            <button type="button" className="tc-social-btn">Continue with Google</button>
-            <button type="button" className="tc-social-btn">Continue with Facebook</button>
+            <a
+              href={getGoogleLoginUrl(true)}
+              className="tc-social-btn"
+            >
+              Continue with Google
+            </a>
+            <button type="button" className="tc-social-btn" disabled title="Facebook sign-in is not configured">
+              Facebook (unavailable)
+            </button>
           </div>
 
           <div className="tc-auth-separator"><span>or register with email</span></div>

@@ -53,6 +53,7 @@ export default function EmailVerificationScreen({ route, navigation }: any) {
 
       if (user && token) {
         await setAuthSession({ user, token, expiresAt });
+        navigation.reset({ index: 0, routes: [{ name: 'MainTabs' }] });
       }
 
       Alert.alert('Success', 'Email verified successfully. You are now logged in.');

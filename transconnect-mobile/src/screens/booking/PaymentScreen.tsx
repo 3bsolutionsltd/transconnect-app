@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -23,8 +23,30 @@ import { format } from 'date-fns';
 type PaymentMethod = 'pesapal' | 'cash';
 
 export default function PaymentScreen({ route, navigation }: any) {
-  const { route: routeData, passengers, searchParams, selectedSeats, seatClassIds, totalAmount, isRetry, booking: existingBooking } = route.params;
+  const { route: routeData, passengers, searchParams, selectedSeats, seatClassIds, totalAmount, isRetry, booking: existingBooking, bookingOrder: existingOrder, tripContext } = route.params;
   const { user } = useAuth();
+  const existingOrderPassengers = existingOrder?.bookings?.filter((booking: any) => booking.legType === 'OUTBOUND') || [];
+  const passengerCount = existingOrderPassengers.length || (typeof passengers === 'number' ? passengers : 1);
+  const outboundOrderBookings = existingOrder?.bookings?.filter((booking: any) => booking.legType === 'OUTBOUND') || [];
+  const returnOrderBookings = existingOrder?.bookings?.filter((booking: any) => booking.legType === 'RETURN') || [];
+  const summarizeExistingLeg = (legBookings: any[]) => {
+    const firstBooking = legBookings[0];
+    if (!firstBooking) return undefined;
+    return {
+      searchParams: {
+        from: firstBooking.boardingStop || firstBooking.route?.origin,
+        to: firstBooking.alightingStop || firstBooking.route?.destination,
+        date: firstBooking.travelDate,
+      },
+      route: firstBooking.route,
+      selectedSeats: legBookings.map((booking: any) => booking.seatNumber),
+    };
+  };
+  const outboundLegSummary = tripContext?.outboundLeg || summarizeExistingLeg(outboundOrderBookings);
+  const returnLegSummary = tripContext?.returnLeg || summarizeExistingLeg(returnOrderBookings);
+  const isReturnOrder = tripContext?.journeyType === 'return' || Boolean(existingOrder);
+  const displayTotalAmount = Number(existingOrder?.totalAmount || 0)
+    || Number(totalAmount || 0) + Number(tripContext?.outboundLeg?.totalAmount || 0);
   
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>('cash');
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -33,8 +55,34 @@ export default function PaymentScreen({ route, navigation }: any) {
   const [paymentStatus, setPaymentStatus] = useState<'pending' | 'registered' | 'success' | 'failed'>('pending');
   const [paymentId, setPaymentId] = useState<string | null>(null);
   const [activeBooking, setActiveBooking] = useState<any>(existingBooking || null);
+  const [activeBookings, setActiveBookings] = useState<any[]>(existingOrder?.bookings || (existingBooking ? [existingBooking] : []));
+  const [activeOrder, setActiveOrder] = useState<any>(existingOrder || null);
   const [showWebView, setShowWebView] = useState(false);
   const [pesapalUrl, setPesapalUrl] = useState('');
+  const [passengerDetails, setPassengerDetails] = useState(() => Array.from(
+    { length: passengerCount },
+    (_, index) => ({
+      firstName: existingOrderPassengers[index]?.passengerFirstName
+        || (index === 0 ? existingBooking?.passengerFirstName || user?.firstName || '' : ''),
+      lastName: existingOrderPassengers[index]?.passengerLastName
+        || (index === 0 ? existingBooking?.passengerLastName || user?.lastName || '' : ''),
+    })
+  ));
+
+  useEffect(() => {
+    if (!user) return;
+    setPassengerDetails((current) => current.map((passenger, index) => (
+      index === 0 && !passenger.firstName && !passenger.lastName
+        ? { firstName: user.firstName || '', lastName: user.lastName || '' }
+        : passenger
+    )));
+  }, [user]);
+
+  const updatePassengerName = (index: number, field: 'firstName' | 'lastName', value: string) => {
+    setPassengerDetails((current) => current.map((passenger, passengerIndex) => (
+      passengerIndex === index ? { ...passenger, [field]: value } : passenger
+    )));
+  };
 
   const paymentMethods = [
     {
@@ -53,11 +101,25 @@ export default function PaymentScreen({ route, navigation }: any) {
       textColor: '#FFFFFF',
       description: 'Pay at operator office or at boarding (Default)',
     },
-  ];
+  ] as const;
 
   const handlePayment = async () => {
+    if (!user) {
+      navigation.navigate('PhoneLogin', { checkout: true });
+      return;
+    }
+
     if (!selectedMethod) {
       Alert.alert('Error', 'Please select a payment method');
+      return;
+    }
+
+    const passengerData = passengerDetails.map((passenger) => ({
+      firstName: passenger.firstName.trim(),
+      lastName: passenger.lastName.trim(),
+    }));
+    if (passengerData.some((passenger) => !passenger.firstName || !passenger.lastName)) {
+      Alert.alert('Passenger details required', 'Enter a first and last name for every passenger.');
       return;
     }
 
@@ -114,18 +176,38 @@ export default function PaymentScreen({ route, navigation }: any) {
         : new Date(searchParams.date).toISOString();
 
       // Generate passenger data - if passengers is a number, create array of passenger objects
-      const passengerCount = typeof passengers === 'number' ? passengers : 1;
-      const passengerData = Array.from({ length: passengerCount }, (_, i) => ({
-        firstName: user?.firstName || user?.name?.split(' ')[0] || 'Passenger',
-        lastName: user?.lastName || user?.name?.split(' ')[1] || `${i + 1}`,
-      }));
-
       let createdBooking;
+      let createdBookings: any[] = [];
+      let createdOrder: any = null;
+      let cashPaymentReference: string | null = null;
 
       // If this is a retry payment, use existing booking instead of creating new one
-      if (isRetry && existingBooking) {
-        createdBooking = existingBooking;
+      if (isRetry && (existingOrder || existingBooking)) {
+        createdOrder = existingOrder;
+        createdBookings = existingOrder?.bookings || [existingBooking];
+        createdBooking = createdBookings.find((booking: any) => booking.legType === 'OUTBOUND') || existingBooking;
         console.log('🔄 Retrying payment for existing booking:', createdBooking.id);
+      } else if (tripContext?.journeyType === 'return') {
+        const toOrderLeg = (leg: any) => ({
+          routeId: leg.route.id,
+          seatNumbers: leg.selectedSeats,
+          seatClassIds: leg.seatClassIds,
+          travelDate: leg.searchParams.date,
+          passengers: passengerData,
+          boardingStop: leg.searchParams.from,
+          alightingStop: leg.searchParams.to,
+        });
+        const response = await bookingsApi.createRoundTripBooking({
+          outbound: toOrderLeg(tripContext.outboundLeg),
+          return: toOrderLeg(tripContext.returnLeg),
+        });
+        createdOrder = response.data.order;
+        createdBookings = response.data.bookings || [];
+        createdBooking = createdBookings[0];
+        if (!createdBooking || !createdOrder) {
+          throw new Error('The return booking response was incomplete.');
+        }
+        await Promise.all(createdBookings.map((booking) => offlineStorage.saveBooking(booking)));
       } else {
         // Create new booking
         const bookingData = {
@@ -139,32 +221,62 @@ export default function PaymentScreen({ route, navigation }: any) {
         };
 
         const response = await bookingsApi.createBooking(bookingData);
-        createdBooking = response.data.bookings?.[0] || response.data;
+        createdBookings = response.data.bookings || [response.data];
+        createdBooking = createdBookings[0];
         
         // Save booking to offline storage immediately
-        await offlineStorage.saveBooking(createdBooking);
+        await Promise.all(createdBookings.map((booking) => offlineStorage.saveBooking(booking)));
       }
       setActiveBooking(createdBooking);
+      setActiveBookings(createdBookings);
+      setActiveOrder(createdOrder);
+      const confirmationLegs = createdOrder
+        ? ['OUTBOUND', 'RETURN'].map((legType) => {
+            const draft = legType === 'OUTBOUND' ? tripContext?.outboundLeg : tripContext?.returnLeg;
+            const legBooking = createdBookings.find((booking: any) => booking.legType === legType);
+            const legRoute = draft?.route || legBooking?.route;
+            return {
+              route: legRoute,
+              searchParams: draft?.searchParams || {
+                from: legBooking?.boardingStop || legRoute?.origin,
+                to: legBooking?.alightingStop || legRoute?.destination,
+                date: legBooking?.travelDate,
+              },
+            };
+          }).filter((leg: any) => leg.searchParams?.from && leg.searchParams?.to)
+        : [{ searchParams, route: routeData }];
       
-      // Handle cash payments differently - no payment API call needed
+      // One-way cash keeps its existing client-only flow; grouped orders register one cash payment.
       if (selectedMethod === 'cash') {
+        if (createdOrder) {
+          const cashPaymentResponse = await bookingsApi.initiatePayment({
+            bookingOrderId: createdOrder.id,
+            method: 'CASH',
+          });
+          cashPaymentReference = cashPaymentResponse.data.paymentReference || null;
+        }
         setPaymentStatus('registered');
         setLoading(false);
 
-        await notificationService.sendBookingReceived(
-          searchParams.from,
-          searchParams.to,
-          format(new Date(travelDate), 'MMM dd, yyyy'),
-          createdBooking.id.slice(0, 8)
-        );
+        await Promise.all(confirmationLegs.map((leg: any, index: number) => notificationService.sendBookingReceived(
+          leg.searchParams.from,
+          leg.searchParams.to,
+          format(new Date(leg.searchParams.date), 'MMM dd, yyyy'),
+          (createdOrder
+            ? createdBookings.find((booking) => booking.legType === (index === 0 ? 'OUTBOUND' : 'RETURN'))?.id
+            : createdBooking.id
+          )?.slice(0, 8) || createdBooking.id.slice(0, 8)
+        )));
 
         setTimeout(() => {
           setShowPaymentModal(false);
           navigation.navigate('BookingConfirmation', {
             booking: createdBooking,
+            bookings: createdBookings,
+            bookingOrder: createdOrder,
             route: routeData,
             searchParams,
-            paymentRef: 'CASH-' + createdBooking.id,
+            paymentRef: cashPaymentReference || 'CASH-' + createdBooking.id,
             isCashPayment: true,
           });
         }, 1500);
@@ -173,10 +285,10 @@ export default function PaymentScreen({ route, navigation }: any) {
       
       // For PesaPal payment, initiate payment
       const paymentData = {
-        bookingId: createdBooking.id,
+        ...(createdOrder ? { bookingOrderId: createdOrder.id } : { bookingId: createdBooking.id }),
         method: methodMap[selectedMethod],
         phoneNumber: phoneNumber ? phoneNumber.replace(/\s/g, '') : undefined,
-        totalAmount,
+        ...(!createdOrder ? { totalAmount: displayTotalAmount } : {}),
       };
 
       // Call payment API
@@ -202,30 +314,32 @@ export default function PaymentScreen({ route, navigation }: any) {
 
         // Send payment success notification
         await notificationService.sendPaymentSuccess(
-          totalAmount,
+          displayTotalAmount,
           paymentResponse.data.payment?.reference || paymentResponse.data.paymentReference
         );
 
         // Send booking confirmation notification
-        await notificationService.sendBookingConfirmation(
-          searchParams.from,
-          searchParams.to,
-          format(new Date(travelDate), 'MMM dd, yyyy'),
-          createdBooking.id.slice(0, 8)
-        );
-
-        // Schedule trip reminder
-        await notificationService.scheduleTripReminder(
-          travelDate,
-          searchParams.from,
-          searchParams.to,
-          routeData.departureTime
-        );
+        await Promise.all(confirmationLegs.flatMap((leg: any) => [
+          notificationService.sendBookingConfirmation(
+            leg.searchParams.from,
+            leg.searchParams.to,
+            format(new Date(leg.searchParams.date), 'MMM dd, yyyy'),
+            createdBooking.id.slice(0, 8)
+          ),
+          notificationService.scheduleTripReminder(
+            leg.searchParams.date,
+            leg.searchParams.from,
+            leg.searchParams.to,
+            leg.route.departureTime
+          ),
+        ]));
 
         setTimeout(() => {
           setShowPaymentModal(false);
           navigation.navigate('BookingConfirmation', {
             booking: createdBooking,
+            bookings: createdBookings,
+            bookingOrder: createdOrder,
             route: routeData,
             searchParams,
             paymentRef: paymentResponse.data.payment?.reference || paymentResponse.data.paymentReference,
@@ -241,6 +355,8 @@ export default function PaymentScreen({ route, navigation }: any) {
           setShowPaymentModal(false);
           navigation.navigate('BookingConfirmation', {
             booking: createdBooking,
+            bookings: createdBookings,
+            bookingOrder: createdOrder,
             route: routeData,
             searchParams,
             paymentRef: paymentResponse.data.paymentReference,
@@ -314,7 +430,7 @@ export default function PaymentScreen({ route, navigation }: any) {
     }
   };
 
-  const renderPaymentMethod = (method: typeof paymentMethods[0]) => {
+  const renderPaymentMethod = (method: typeof paymentMethods[number]) => {
     const isSelected = selectedMethod === method.id;
     
     return (
@@ -365,9 +481,13 @@ export default function PaymentScreen({ route, navigation }: any) {
         <View style={styles.summaryCard}>
           <Text style={styles.sectionTitle}>Booking Summary</Text>
           <View style={styles.summaryRow}>
-            <Text style={styles.summaryLabel}>Route</Text>
+            <Text style={styles.summaryLabel}>
+              {tripContext?.journeyType === 'return' ? 'Outbound route' : 'Route'}
+            </Text>
             <Text style={styles.summaryValue}>
-              {searchParams.from} → {searchParams.to}
+              {tripContext?.journeyType === 'return'
+                ? `${tripContext.outboundLeg.searchParams.from} → ${tripContext.outboundLeg.searchParams.to}`
+                : `${searchParams.from} → ${searchParams.to}`}
             </Text>
           </View>
           <View style={styles.summaryRow}>
@@ -375,9 +495,35 @@ export default function PaymentScreen({ route, navigation }: any) {
             <Text style={styles.summaryValue}>{routeData.bus.plateNumber}</Text>
           </View>
           <View style={styles.summaryRow}>
-            <Text style={styles.summaryLabel}>Seats</Text>
-            <Text style={styles.summaryValue}>{selectedSeats.join(', ')}</Text>
+            <Text style={styles.summaryLabel}>
+              {tripContext?.journeyType === 'return' ? 'Outbound seats' : 'Seats'}
+            </Text>
+            <Text style={styles.summaryValue}>
+              {tripContext?.journeyType === 'return'
+                ? tripContext.outboundLeg.selectedSeats.join(', ')
+                : selectedSeats.join(', ')}
+            </Text>
           </View>
+          {tripContext?.journeyType === 'return' && (
+            <>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Return route</Text>
+                <Text style={styles.summaryValue}>
+                  {tripContext.returnLeg.searchParams.from} → {tripContext.returnLeg.searchParams.to}
+                </Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Return date</Text>
+                <Text style={styles.summaryValue}>
+                  {format(new Date(tripContext.returnLeg.searchParams.date), 'MMM dd, yyyy')}
+                </Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Return seats</Text>
+                <Text style={styles.summaryValue}>{tripContext.returnLeg.selectedSeats.join(', ')}</Text>
+              </View>
+            </>
+          )}
           <View style={styles.summaryRow}>
             <Text style={styles.summaryLabel}>Passengers</Text>
             <Text style={styles.summaryValue}>{passengers}</Text>
@@ -385,9 +531,34 @@ export default function PaymentScreen({ route, navigation }: any) {
           <View style={[styles.summaryRow, styles.totalRow]}>
             <Text style={styles.totalLabel}>Total Amount</Text>
             <Text style={styles.totalValue}>
-              UGX {totalAmount.toLocaleString()}
+              UGX {displayTotalAmount.toLocaleString()}
             </Text>
           </View>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Passenger details</Text>
+          {passengerDetails.map((passenger, index) => (
+            <View key={index} style={styles.passengerCard}>
+              <Text style={styles.passengerTitle}>Passenger {index + 1}</Text>
+              <View style={styles.passengerNameRow}>
+                <TextInput
+                  style={styles.passengerNameInput}
+                  placeholder="First name"
+                  value={passenger.firstName}
+                  onChangeText={(value) => updatePassengerName(index, 'firstName', value)}
+                  autoCapitalize="words"
+                />
+                <TextInput
+                  style={styles.passengerNameInput}
+                  placeholder="Last name"
+                  value={passenger.lastName}
+                  onChangeText={(value) => updatePassengerName(index, 'lastName', value)}
+                  autoCapitalize="words"
+                />
+              </View>
+            </View>
+          ))}
         </View>
 
         {/* Payment Methods */}
@@ -449,7 +620,7 @@ export default function PaymentScreen({ route, navigation }: any) {
           ) : (
             <>
               <Text style={styles.payButtonText}>
-                Pay UGX {totalAmount.toLocaleString()}
+                {user ? `Continue · UGX ${displayTotalAmount.toLocaleString()}` : 'Verify phone & continue'}
               </Text>
               <Ionicons name="arrow-forward" size={20} color="#FFFFFF" />
             </>
@@ -603,6 +774,8 @@ export default function PaymentScreen({ route, navigation }: any) {
 
                     navigation.navigate('BookingConfirmation', {
                       booking: activeBooking || existingBooking || { id: 'PENDING' },
+                      bookings: activeBookings,
+                      bookingOrder: activeOrder,
                       route: routeData,
                       searchParams,
                       paymentRef: paymentReference,
@@ -686,6 +859,32 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.05,
     shadowRadius: 2,
     elevation: 2,
+  },
+  passengerCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 10,
+  },
+  passengerTitle: {
+    color: '#1F2937',
+    fontSize: 14,
+    fontWeight: '600',
+    marginBottom: 8,
+  },
+  passengerNameRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  passengerNameInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: '#D1D5DB',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 11,
+    color: '#1F2937',
+    backgroundColor: '#FFFFFF',
   },
   sectionTitle: {
     fontSize: 16,

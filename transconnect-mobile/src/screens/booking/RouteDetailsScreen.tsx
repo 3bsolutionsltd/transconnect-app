@@ -13,9 +13,11 @@ import { format, isSameDay } from 'date-fns';
 import { useQuery } from '@tanstack/react-query';
 import { bookingsApi } from '../../services/api';
 import { offlineStorage } from '../../services/offlineStorage';
+import { useAuth } from '../../contexts/AuthContext';
 
 export default function RouteDetailsScreen({ route, navigation }: any) {
-  const { route: routeData, passengers, searchParams } = route.params || {};
+  const { route: routeData, passengers, searchParams, tripContext } = route.params || {};
+  const { user } = useAuth();
   const [hasDuplicateBooking, setHasDuplicateBooking] = useState(false);
 
   // Validate required data
@@ -80,6 +82,7 @@ export default function RouteDetailsScreen({ route, navigation }: any) {
   // Fetch user's existing bookings to check for duplicates
   const { data: userBookings } = useQuery({
     queryKey: ['my-bookings-check'],
+    enabled: !!user,
     queryFn: async () => {
       try {
         const response = await bookingsApi.getBookings();
@@ -197,6 +200,7 @@ export default function RouteDetailsScreen({ route, navigation }: any) {
       route: routeData,
       passengers,
       searchParams,
+      tripContext,
     });
   };
 

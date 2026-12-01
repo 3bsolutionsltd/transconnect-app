@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { authenticateToken } from '../middleware/auth';
 import { body, validationResult } from 'express-validator';
-import { PaymentMethod, PaymentStatus, Booking } from '@prisma/client';
+import { PaymentMethod, PaymentStatus, Booking, Prisma } from '@prisma/client';
 import { 
   PaymentGatewayFactory, 
   PaymentError, 
@@ -18,10 +18,66 @@ import crypto from 'crypto';
 const router = Router();
 const notificationService = NotificationService.getInstance();
 
+async function persistPaymentState(
+  payment: { id: string; bookingId: string; bookingOrderId?: string | null },
+  status: PaymentStatus,
+  paymentData: Omit<Prisma.PaymentUpdateInput, 'status'> = {},
+  updateLegacyFailedBooking = true
+) {
+  const bookingStatus = status === 'COMPLETED'
+    ? 'CONFIRMED'
+    : status === 'FAILED'
+      ? 'CANCELLED'
+      : null;
+
+  if (payment.bookingOrderId) {
+    await prisma.$transaction(async (tx) => {
+      await tx.payment.update({
+        where: { id: payment.id },
+        data: { ...paymentData, status },
+      });
+      await tx.bookingOrder.update({
+        where: { id: payment.bookingOrderId! },
+        data: { paymentStatus: status },
+      });
+      if (bookingStatus) {
+        await tx.booking.updateMany({
+          where: { bookingOrderId: payment.bookingOrderId },
+          data: { status: bookingStatus },
+        });
+      }
+    });
+
+    if (status === 'COMPLETED') {
+      const bookings = await prisma.booking.findMany({
+        where: { bookingOrderId: payment.bookingOrderId },
+        select: { id: true },
+      });
+      await Promise.all(bookings.map((booking) => generateBookingQRCode(booking.id)));
+    }
+    return;
+  }
+
+  await prisma.payment.update({
+    where: { id: payment.id },
+    data: { ...paymentData, status },
+  });
+  if (bookingStatus && (status !== 'FAILED' || updateLegacyFailedBooking)) {
+    await prisma.booking.update({
+      where: { id: payment.bookingId },
+      data: { status: bookingStatus },
+    });
+  }
+  if (status === 'COMPLETED') {
+    await generateBookingQRCode(payment.bookingId);
+  }
+}
+
 // Initiate payment for a booking
 router.post('/initiate', [
   authenticateToken,
-  body('bookingId').notEmpty().withMessage('Booking ID is required'),
+  body('bookingId').optional().isString(),
+  body('bookingOrderId').optional().isString(),
   body('method').isIn(['PESAPAL', 'CASH']).withMessage('Valid payment method is required (PESAPAL or CASH)'),
   body('phoneNumber').optional({ checkFalsy: true }).isMobilePhone('any').withMessage('Valid phone number is required for mobile money payments'),
   body('totalAmount').optional().isNumeric().withMessage('totalAmount must be a number'),
@@ -33,25 +89,66 @@ router.post('/initiate', [
       return res.status(400).json({ errors: errors.array() });
     }
 
-    const { bookingId, method, phoneNumber, totalAmount: requestedTotal, returnTo } = req.body;
+    const {
+      bookingId,
+      bookingOrderId,
+      method,
+      phoneNumber,
+      totalAmount: requestedTotal,
+      returnTo,
+    } = req.body;
     const userId = (req as any).user.id;
 
-    // Verify booking exists and belongs to user
-    const booking = await prisma.booking.findUnique({
-      where: { id: bookingId },
-      include: {
-        route: true,
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            phone: true,
-            email: true
+    if (Boolean(bookingId) === Boolean(bookingOrderId)) {
+      return res.status(400).json({ error: 'Provide exactly one bookingId or bookingOrderId' });
+    }
+
+    let order: any = null;
+    let booking: any = null;
+    if (bookingOrderId) {
+      order = await prisma.bookingOrder.findUnique({
+        where: { id: bookingOrderId },
+        include: {
+          bookings: {
+            include: {
+              route: true,
+              user: {
+                select: { id: true, firstName: true, lastName: true, phone: true, email: true },
+              },
+            },
+          },
+        },
+      });
+      if (!order) {
+        return res.status(404).json({ error: 'Booking order not found' });
+      }
+      if (order.userId !== userId) {
+        return res.status(403).json({ error: 'Not authorized for this booking order' });
+      }
+      if (order.paymentStatus === 'COMPLETED') {
+        return res.status(400).json({ error: 'Payment already completed for this booking order' });
+      }
+      booking = order.bookings.find((item: any) => item.legType === 'OUTBOUND') || order.bookings[0];
+      if (!booking || order.bookings.some((item: any) => item.status !== 'PENDING')) {
+        return res.status(400).json({ error: 'Booking order is not in pending status' });
+      }
+    } else {
+      booking = await prisma.booking.findUnique({
+        where: { id: bookingId },
+        include: {
+          route: true,
+          user: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              phone: true,
+              email: true
+            }
           }
         }
-      }
-    });
+      });
+    }
 
     if (!booking) {
       return res.status(404).json({ error: 'Booking not found' });
@@ -68,7 +165,7 @@ router.post('/initiate', [
     // Check if payment already exists
     const existingPayment = await prisma.payment.findFirst({
       where: {
-        bookingId,
+        ...(bookingOrderId ? { bookingOrderId } : { bookingId }),
         status: { in: ['PENDING', 'COMPLETED'] }
       }
     });
@@ -87,8 +184,32 @@ router.post('/initiate', [
           data: { status: 'FAILED' }
         });
         // fall through and create a new payment below
+      } else if (existingPayment.method !== method) {
+        await prisma.payment.update({
+          where: { id: existingPayment.id },
+          data: {
+            status: 'FAILED',
+            metadata: {
+              ...((existingPayment.metadata as object) || {}),
+              supersededAt: new Date().toISOString(),
+              supersededByMethod: method
+            }
+          }
+        });
+        // fall through and create a payment with the newly selected method
       } else {
-        return res.status(400).json({ error: 'Payment already initiated for this booking' });
+        const providerResponse = (existingPayment.metadata as {
+          providerResponse?: { checkoutUrl?: string };
+        } | null)?.providerResponse;
+
+        return res.json({
+          paymentId: existingPayment.id,
+          paymentReference: existingPayment.reference,
+          status: existingPayment.status,
+          transactionId: existingPayment.transactionId,
+          checkoutUrl: providerResponse?.checkoutUrl,
+          message: `Payment already initiated for this ${bookingOrderId ? 'order' : 'booking'}`
+        });
       }
     }
 
@@ -116,14 +237,19 @@ router.post('/initiate', [
 
     // Use the requested total if it's a valid multiple of the per-booking amount
     // (covers multi-seat bookings where each seat is a separate booking record)
-    const chargeAmount = (requestedTotal && Number(requestedTotal) >= booking.totalAmount)
-      ? Number(requestedTotal)
-      : booking.totalAmount;
+    const chargeAmount = order
+      ? order.totalAmount
+      : (requestedTotal && Number(requestedTotal) >= booking.totalAmount)
+        ? Number(requestedTotal)
+        : booking.totalAmount;
 
     // Remove any previously failed payment so we can create a fresh one
     // (bookingId has a unique constraint — only one payment row per booking)
     await prisma.payment.deleteMany({
-      where: { bookingId, status: 'FAILED' }
+      where: {
+        ...(bookingOrderId ? { bookingOrderId } : { bookingId }),
+        status: 'FAILED',
+      }
     });
 
     // Generate payment reference
@@ -132,7 +258,8 @@ router.post('/initiate', [
     // Create payment record
     const payment = await prisma.payment.create({
       data: {
-        bookingId,
+        bookingId: booking.id,
+        ...(bookingOrderId ? { bookingOrderId } : {}),
         userId,
         amount: chargeAmount,
         method: method as PaymentMethod,
@@ -164,30 +291,16 @@ router.post('/initiate', [
           checkoutUrl: undefined
         };
         
-        // Immediately update payment status for demo mode
-        await prisma.payment.update({
-          where: { id: payment.id },
-          data: {
-            status: 'COMPLETED',
-            transactionId: paymentReference,
-            metadata: {
-              ...(payment.metadata as object || {}),
-              demoModeCompleted: true,
-              completedAt: new Date().toISOString()
-            }
+        await persistPaymentState(payment, 'COMPLETED', {
+          transactionId: paymentReference,
+          metadata: {
+            ...(payment.metadata as object || {}),
+            demoModeCompleted: true,
+            completedAt: new Date().toISOString()
           }
         });
         
-        // Update booking status
-        await prisma.booking.update({
-          where: { id: payment.bookingId },
-          data: { status: 'CONFIRMED' }
-        });
-        
-        // Generate QR code for the confirmed booking
-        const qrCode = await generateBookingQRCode(payment.bookingId);
-        
-        console.log(`Demo payment ${payment.id} completed immediately${qrCode ? ' with QR code' : ''}`);
+        console.log(`Demo payment ${payment.id} completed immediately`);
         
       } else {
         // Process online payment with actual provider
@@ -273,20 +386,16 @@ router.post('/initiate', [
     } catch (error) {
       // Handle payment provider errors
       if (error instanceof PaymentError) {
-        await prisma.payment.update({
-          where: { id: payment.id },
-          data: {
-            status: 'FAILED',
-            metadata: {
-              ...(payment.metadata as object || {}),
-              error: {
-                code: error.code,
-                message: error.message,
-                provider: error.provider
-              }
+        await persistPaymentState(payment, 'FAILED', {
+          metadata: {
+            ...(payment.metadata as object || {}),
+            error: {
+              code: error.code,
+              message: error.message,
+              provider: error.provider
             }
           }
-        });
+        }, false);
 
         return res.status(400).json({
           error: error.message,
@@ -296,18 +405,14 @@ router.post('/initiate', [
       }
 
       // For all other errors, also mark payment FAILED so the user can retry
-      await prisma.payment.update({
-        where: { id: payment.id },
-        data: {
-          status: 'FAILED',
-          metadata: {
-            ...(payment.metadata as object || {}),
-            error: {
-              message: error instanceof Error ? error.message : 'Unknown error'
-            }
+      await persistPaymentState(payment, 'FAILED', {
+        metadata: {
+          ...(payment.metadata as object || {}),
+          error: {
+            message: error instanceof Error ? error.message : 'Unknown error'
           }
         }
-      });
+      }, false);
 
       throw error; // Re-throw to outer catch for logging + response
     }
@@ -380,15 +485,11 @@ router.get('/:paymentId/status', authenticateToken, async (req: Request, res: Re
 
         // Update payment status if changed
         if (newStatus !== payment.status) {
-          await prisma.payment.update({
-            where: { id: payment.id },
-            data: {
-              status: newStatus,
-              metadata: {
-                ...(payment.metadata as object || {}),
-                lastStatusCheck: new Date().toISOString(),
-                providerTransactionId: gatewayStatus.providerTransactionId
-              }
+          await persistPaymentState(payment, newStatus, {
+            metadata: {
+              ...(payment.metadata as object || {}),
+              lastStatusCheck: new Date().toISOString(),
+              providerTransactionId: gatewayStatus.providerTransactionId
             }
           });
 
@@ -396,20 +497,19 @@ router.get('/:paymentId/status', authenticateToken, async (req: Request, res: Re
 
           // If payment completed, update booking status
           if (newStatus === 'COMPLETED') {
-            const booking = await prisma.booking.update({
+            const booking = await prisma.booking.findUnique({
               where: { id: payment.bookingId },
-              data: { status: 'CONFIRMED' },
               include: {
                 user: true,
                 route: true
               }
             });
+            if (!booking) {
+              throw new Error(`Booking ${payment.bookingId} was not found after payment completion`);
+            }
             
             statusMessage = 'Payment completed successfully';
-            
-            // Generate QR code for the confirmed booking
-            const qrCode = await generateBookingQRCode(payment.bookingId);
-            console.log(`Payment ${payment.id} completed${qrCode ? ' with QR code generated' : ''}`);
+            console.log(`Payment ${payment.id} completed`);
             
             // Send payment success notification
             try {
@@ -425,14 +525,6 @@ router.get('/:paymentId/status', authenticateToken, async (req: Request, res: Re
               console.error('Error sending payment confirmation notification:', notificationError);
             }
           } else if (newStatus === 'FAILED') {
-            const booking = await prisma.booking.update({
-              where: { id: payment.bookingId },
-              data: { status: 'CANCELLED' },
-              include: {
-                user: true
-              }
-            });
-            
             statusMessage = 'Payment failed';
             
             // Send payment failed notification
@@ -554,16 +646,12 @@ router.post('/webhook/:gateway', async (req: Request, res: Response) => {
     
     // Only update if status has changed
     if (newStatus !== payment.status) {
-      await prisma.payment.update({
-        where: { id: payment.id },
-        data: {
-          status: newStatus,
-          metadata: {
-            ...(payment.metadata as object || {}),
-            webhookData: webhookData,
-            webhookReceivedAt: new Date().toISOString(),
-            providerTransactionId: transactionInfo.providerTransactionId
-          }
+      await persistPaymentState(payment, newStatus, {
+        metadata: {
+          ...(payment.metadata as object || {}),
+          webhookData: webhookData,
+          webhookReceivedAt: new Date().toISOString(),
+          providerTransactionId: transactionInfo.providerTransactionId
         }
       });
 
@@ -612,13 +700,6 @@ router.post('/webhook/:gateway', async (req: Request, res: Response) => {
         } catch (notificationError) {
           console.error('Error sending webhook payment failed notification:', notificationError);
         }
-      }
-
-      if (bookingStatus !== payment.booking.status) {
-        await prisma.booking.update({
-          where: { id: payment.bookingId },
-          data: { status: bookingStatus }
-        });
       }
 
       console.log(`Payment ${payment.id} status updated: ${payment.status} -> ${newStatus}`);
@@ -794,23 +875,12 @@ router.post('/:paymentId/complete', authenticateToken, async (req: Request, res:
       return res.status(400).json({ error: 'Payment is not in pending status' });
     }
 
-    // Update payment status
-    await prisma.payment.update({
-      where: { id: paymentId },
-      data: {
-        status: 'COMPLETED',
-        metadata: {
-          ...(payment.metadata as object || {}),
-          completedManually: true,
-          completedAt: new Date().toISOString()
-        }
+    await persistPaymentState(payment, 'COMPLETED', {
+      metadata: {
+        ...(payment.metadata as object || {}),
+        completedManually: true,
+        completedAt: new Date().toISOString()
       }
-    });
-
-    // Update booking status
-    await prisma.booking.update({
-      where: { id: payment.bookingId },
-      data: { status: 'CONFIRMED' }
     });
 
     res.json({ 
@@ -883,17 +953,13 @@ router.post('/:paymentId/cancel', authenticateToken, async (req: Request, res: R
       return res.json({ success: true, status: payment.status });
     }
 
-    await prisma.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: 'FAILED',
-        metadata: {
-          ...(payment.metadata as object || {}),
-          cancelledByUser: true,
-          cancelledAt: new Date().toISOString()
-        }
+    await persistPaymentState(payment, 'FAILED', {
+      metadata: {
+        ...(payment.metadata as object || {}),
+        cancelledByUser: true,
+        cancelledAt: new Date().toISOString()
       }
-    });
+    }, false);
 
     res.json({ success: true, status: 'FAILED' });
   } catch (error) {
@@ -1049,29 +1115,19 @@ router.get('/ipn/pesapal', async (req: Request, res: Response) => {
       status.paymentStatus === 'FAILED'    ? 'FAILED'    :
       status.paymentStatus === 'REVERSED'  ? 'FAILED'    : 'PENDING';
 
-    await prisma.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: newStatus,
-        transactionId: status.confirmationCode || orderTrackingId,
-        metadata: {
-          ...((payment.metadata as object) || {}),
-          pesapalOrderTrackingId: orderTrackingId,
-          pesapalConfirmationCode: status.confirmationCode,
-          pesapalPaymentMethod: status.paymentMethod,
-          pesapalPaymentAccount: status.paymentAccount,
-          ipnProcessedAt: new Date().toISOString(),
-        },
+    await persistPaymentState(payment, newStatus, {
+      transactionId: status.confirmationCode || orderTrackingId,
+      metadata: {
+        ...((payment.metadata as object) || {}),
+        pesapalOrderTrackingId: orderTrackingId,
+        pesapalConfirmationCode: status.confirmationCode,
+        pesapalPaymentMethod: status.paymentMethod,
+        pesapalPaymentAccount: status.paymentAccount,
+        ipnProcessedAt: new Date().toISOString(),
       },
     });
 
     if (newStatus === 'COMPLETED') {
-      await prisma.booking.update({
-        where: { id: payment.bookingId },
-        data: { status: 'CONFIRMED' },
-      });
-      await generateBookingQRCode(payment.bookingId);
-
       try {
         await notificationService.sendPaymentConfirmation({
           userId: payment.userId,
@@ -1085,10 +1141,7 @@ router.get('/ipn/pesapal', async (req: Request, res: Response) => {
         console.error('[PesaPal IPN] Notification error:', notifErr);
       }
     } else if (newStatus === 'FAILED') {
-      await prisma.booking.update({
-        where: { id: payment.bookingId },
-        data: { status: 'CANCELLED' },
-      });
+      // The order transition cancels all grouped bookings in one transaction.
     }
 
     console.log(`[PesaPal IPN] ${orderMerchantReference} → ${newStatus}`);

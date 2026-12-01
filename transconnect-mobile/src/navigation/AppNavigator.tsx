@@ -38,16 +38,6 @@ import TicketDetailScreen from '../screens/tickets/TicketDetailScreen';
 const Stack = createStackNavigator();
 const Tab = createBottomTabNavigator();
 
-const AuthStack = () => (
-  <Stack.Navigator screenOptions={{ headerShown: false }}>
-    <Stack.Screen name="Login" component={LoginScreen} />
-    <Stack.Screen name="Register" component={RegisterScreen} />
-    <Stack.Screen name="ForgotPassword" component={ForgotPasswordScreen} />
-    <Stack.Screen name="PhoneLogin" component={PhoneLoginScreen} />
-    <Stack.Screen name="EmailVerification" component={EmailVerificationScreen} />
-  </Stack.Navigator>
-);
-
 const MainTabs = () => (
   <Tab.Navigator
     screenOptions={({ route }) => ({
@@ -86,6 +76,16 @@ const AppStack = () => (
       name="MainTabs" 
       component={MainTabs} 
       options={{ headerShown: false }}
+    />
+    <Stack.Screen name="Login" component={LoginScreen} options={{ headerShown: false }} />
+    <Stack.Screen name="Register" component={RegisterScreen} options={{ headerShown: false }} />
+    <Stack.Screen name="ForgotPassword" component={ForgotPasswordScreen} options={{ headerShown: false }} />
+    <Stack.Screen name="PhoneLogin" component={PhoneLoginScreen} options={{ headerShown: false }} />
+    <Stack.Screen name="EmailVerification" component={EmailVerificationScreen} options={{ headerShown: false }} />
+    <Stack.Screen
+      name="ReturnSearch"
+      component={SearchScreen}
+      options={{ title: 'Select Return Route' }}
     />
     <Stack.Screen 
       name="RouteDetails" 
@@ -141,15 +141,11 @@ const AppStack = () => (
 );
 
 export default function AppNavigator() {
-  const { isAuthenticated, isLoading } = useAuth();
-
-  console.log('🧭 AppNavigator - isLoading:', isLoading, 'isAuthenticated:', isAuthenticated);
+  const { isLoading } = useAuth();
 
   if (isLoading) {
-    console.log('⏳ Showing loading screen...');
     return <LoadingScreen />;
   }
 
-  console.log('🚦 Showing', isAuthenticated ? 'AppStack' : 'AuthStack');
-  return isAuthenticated ? <AppStack /> : <AuthStack />;
+  return <AppStack />;
 }

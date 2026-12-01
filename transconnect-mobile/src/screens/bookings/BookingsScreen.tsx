@@ -15,10 +15,37 @@ import { useQuery } from '@tanstack/react-query';
 import { format, isPast, isFuture, isToday } from 'date-fns';
 import { bookingsApi } from '../../services/api';
 import { offlineStorage } from '../../services/offlineStorage';
+import { useAuth } from '../../contexts/AuthContext';
+
+interface BookingRecord {
+  id: string;
+  travelDate: string;
+  status: string;
+  totalAmount?: number;
+  boardingStop?: string;
+  alightingStop?: string;
+  seatNumber?: string;
+  route?: {
+    origin?: string;
+    destination?: string;
+    departureTime?: string;
+    operator?: { companyName?: string };
+  };
+  payment?: { status?: string; method?: string };
+  bookingOrder?: {
+    totalAmount?: number;
+    paymentStatus?: string;
+    payment?: { status?: string; method?: string };
+    bookings: Array<{ legType: string; seatNumber?: string }>;
+  };
+}
 
 // Memoized booking card component for better performance
 const BookingCard = React.memo(({ booking, onPress, onTransfer, onPayNow, getStatusColor, getStatusText }: any) => {
-  const isUnpaid = !booking.payment || booking.payment.status !== 'COMPLETED';
+  const paymentStatus = booking.payment?.status
+    || booking.bookingOrder?.payment?.status
+    || booking.bookingOrder?.paymentStatus;
+  const isUnpaid = booking.status === 'PENDING' && paymentStatus !== 'COMPLETED';
   
   return (
     <View key={booking.id} style={styles.bookingCard}>
@@ -70,7 +97,7 @@ const BookingCard = React.memo(({ booking, onPress, onTransfer, onPayNow, getSta
       </View>
 
       <View style={styles.actionRow}>
-        {isUnpaid && booking.status === 'PENDING' && (
+        {isUnpaid && booking.status === 'PENDING' && (!booking.bookingOrder || booking.legType === 'OUTBOUND') && (
           <TouchableOpacity 
             style={styles.payNowButton}
             onPress={() => onPayNow(booking)}
@@ -106,14 +133,16 @@ const BookingCard = React.memo(({ booking, onPress, onTransfer, onPayNow, getSta
 });
 
 export default function BookingsScreen({ navigation }: any) {
+  const { user } = useAuth();
   const [filter, setFilter] = useState<'all' | 'upcoming' | 'past'>('all');
   const [isOffline, setIsOffline] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const { data: bookings, isLoading, error, refetch, isRefreshing } = useQuery({
+  const { data: bookings, isLoading, error, refetch, isRefetching } = useQuery<BookingRecord[]>({
     queryKey: ['my-bookings'],
+    enabled: !!user,
     staleTime: 0, // Always consider data stale to enable fresh fetches
-    cacheTime: 5 * 60 * 1000, // Keep in cache for 5 minutes
+    gcTime: 5 * 60 * 1000, // Keep in cache for 5 minutes
     refetchInterval: 30000, // Auto-refresh every 30 seconds when screen is active
     refetchIntervalInBackground: false,
     refetchOnMount: 'always', // Always refetch when component mounts
@@ -149,6 +178,21 @@ export default function BookingsScreen({ navigation }: any) {
       }
     },
   });
+
+  if (!user) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.errorContainer}>
+          <Ionicons name="ticket-outline" size={64} color="#3B82F6" />
+          <Text style={styles.errorTitle}>Sign in to view your tickets</Text>
+          <Text style={styles.errorText}>Your bookings will be available here after you verify your phone number.</Text>
+          <TouchableOpacity style={styles.retryButton} onPress={() => navigation.navigate('PhoneLogin')}>
+            <Text style={styles.retryButtonText}>Continue with phone</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   const getStatusColor = (status: string) => {
     switch (status.toUpperCase()) {
@@ -363,7 +407,7 @@ export default function BookingsScreen({ navigation }: any) {
       <ScrollView
         contentContainerStyle={styles.scrollContainer}
         refreshControl={
-          <RefreshControl refreshing={isRefreshing} onRefresh={refetch} />
+          <RefreshControl refreshing={isRefetching} onRefresh={refetch} />
         }
       >
         {filteredBookings && filteredBookings.length > 0 ? (
@@ -378,15 +422,22 @@ export default function BookingsScreen({ navigation }: any) {
                 navigation.navigate('Payment', {
                   isRetry: true,
                   booking: booking,
+                  bookingOrder: booking.bookingOrder,
                   route: booking.route,
-                  passengers: 1, // Could be extracted from booking
+                  passengers: booking.bookingOrder
+                    ? booking.bookingOrder.bookings.filter((item: any) => item.legType === 'OUTBOUND').length
+                    : 1,
                   searchParams: {
-                    from: booking.boardingStop || booking.route.origin,
-                    to: booking.alightingStop || booking.route.destination,
+                    from: booking.boardingStop || booking.route?.origin,
+                    to: booking.alightingStop || booking.route?.destination,
                     date: booking.travelDate,
                   },
-                  selectedSeats: [booking.seatNumber],
-                  totalAmount: booking.totalAmount,
+                  selectedSeats: booking.bookingOrder
+                    ? booking.bookingOrder.bookings
+                        .filter((item: any) => item.legType === 'OUTBOUND')
+                        .map((item: any) => item.seatNumber)
+                    : [booking.seatNumber],
+                  totalAmount: booking.bookingOrder?.totalAmount || booking.totalAmount,
                 });
               }}
               getStatusColor={getStatusColor}

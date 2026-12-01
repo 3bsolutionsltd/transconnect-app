@@ -29,7 +29,7 @@ interface Seat {
 }
 
 export default function SeatSelectionScreen({ route, navigation }: any) {
-  const { route: routeData, passengers, searchParams } = route.params;
+  const { route: routeData, passengers, searchParams, tripContext } = route.params;
   const [seats, setSeats] = useState<Seat[]>([]);
   const [selectedSeats, setSelectedSeats] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -153,13 +153,41 @@ export default function SeatSelectionScreen({ route, navigation }: any) {
         seatClassIds[seatNumber] = serviceClassId;
       }
     }
+    const sortedSeats = [...selectedSeats].sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+    const selectedLeg = {
+      route: routeData,
+      searchParams,
+      passengers,
+      selectedSeats: sortedSeats,
+      seatClassIds,
+      totalAmount: sortedSeats.reduce((total, seatNumber) => total + getSeatFare(seatNumber), 0),
+    };
+
+    if (tripContext?.journeyType === 'return' && tripContext.leg === 'outbound') {
+      navigation.navigate('ReturnSearch', {
+        from: searchParams.to,
+        to: searchParams.from,
+        date: tripContext.returnDate,
+        passengers,
+        tripContext: {
+          ...tripContext,
+          leg: 'return',
+          outboundLeg: selectedLeg,
+        },
+      });
+      return;
+    }
+
     navigation.navigate('Payment', {
       route: routeData,
       passengers,
       searchParams,
-      selectedSeats: selectedSeats.sort((a, b) => parseInt(a) - parseInt(b)),
+      selectedSeats: sortedSeats,
       seatClassIds,
-      totalAmount: selectedSeats.reduce((total, seatNumber) => total + getSeatFare(seatNumber), 0),
+      totalAmount: selectedLeg.totalAmount,
+      tripContext: tripContext?.journeyType === 'return'
+        ? { ...tripContext, returnLeg: selectedLeg }
+        : undefined,
     });
   };
 
@@ -222,7 +250,7 @@ export default function SeatSelectionScreen({ route, navigation }: any) {
   const renderSeats = () => {
     const seatsPerRow = 4;
     const rows = Math.ceil(seats.length / seatsPerRow);
-    const seatRows = [];
+    const seatRows: React.ReactElement[] = [];
 
     for (let row = 0; row < rows; row++) {
       const rowSeats = seats.slice(row * seatsPerRow, (row + 1) * seatsPerRow);

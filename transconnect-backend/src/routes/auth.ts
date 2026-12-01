@@ -1,11 +1,13 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
+import { randomBytes } from 'crypto';
 import jwt from 'jsonwebtoken';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { body, validationResult } from 'express-validator';
 import { EmailService } from '../services/email.service';
 import EmailOTPService from '../services/email-otp.service';
-import { authenticateToken } from '../middleware/auth';
+import { AuthRequest, authenticateAuth0Token, authenticateToken } from '../middleware/auth';
 import { resolvePermissions } from '../services/permissions';
 import { sendOtp, sendOtpForIdentifier, verifyOtpCode, verifyOtpCodeForIdentifier } from '../tools/agents/otp.tool';
 import MultiProviderSMSService from '../services/multi-provider-sms.service';
@@ -13,6 +15,152 @@ import { PhoneNormalizer } from '../utils/phone-normalizer';
 import { validateAndNormalizeContact } from '../utils/contact-validation';
 
 const router = Router();
+
+router.get('/session', authenticateToken, async (req: Request, res: Response) => {
+  try {
+    const userId = (req as AuthRequest).user?.id;
+    if (!userId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        phone: true,
+        role: true,
+        verified: true,
+      },
+    });
+
+    if (!user || !user.verified) {
+      return res.status(401).json({ error: 'Invalid or unverified user' });
+    }
+
+    return res.json({ user });
+  } catch (error) {
+    console.error('Session profile lookup error:', error);
+    return res.status(500).json({ error: 'Failed to load account session' });
+  }
+});
+
+router.post('/profile/complete', authenticateAuth0Token, [
+  body('firstName').optional({ checkFalsy: true }).isLength({ min: 2 }),
+  body('lastName').optional({ checkFalsy: true }).isLength({ min: 2 }),
+  body('phone').notEmpty().matches(/^[\+0-9\-\(\)\s]+$/),
+], async (req: Request, res: Response) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const identity = (req as AuthRequest).auth0Identity;
+    if (!identity || !identity.email || !identity.emailVerified) {
+      return res.status(403).json({
+        error: 'A verified email from Auth0 is required to create your TransConnect profile.',
+        code: 'EMAIL_VERIFICATION_REQUIRED',
+      });
+    }
+
+    const existingIdentity = await prisma.externalIdentity.findUnique({
+      where: { issuer_subject: { issuer: identity.issuer, subject: identity.subject } },
+      select: { userId: true },
+    });
+    if (existingIdentity) {
+      return res.status(409).json({
+        error: 'This Auth0 identity is already linked. Refresh your session and try again.',
+        code: 'IDENTITY_ALREADY_LINKED',
+      });
+    }
+
+    const firstName = String(req.body.firstName || identity.firstName || '').trim();
+    const lastName = String(req.body.lastName || identity.lastName || '').trim();
+    if (firstName.length < 2 || lastName.length < 2) {
+      return res.status(400).json({
+        error: 'Enter your first and last name to complete your profile.',
+        code: 'NAME_REQUIRED',
+      });
+    }
+
+    const phoneResult = PhoneNormalizer.normalize(String(req.body.phone), 'UG');
+    if (!phoneResult.isValid || !phoneResult.normalizedNumber) {
+      return res.status(400).json({
+        error: 'Enter a valid phone number, for example +256700123456.',
+        code: 'INVALID_PHONE',
+        details: phoneResult.issues,
+      });
+    }
+
+    const [existingEmail, existingPhone] = await Promise.all([
+      prisma.user.findFirst({
+        where: { email: { equals: identity.email, mode: 'insensitive' } },
+        select: { id: true },
+      }),
+      prisma.user.findUnique({
+        where: { phone: phoneResult.normalizedNumber },
+        select: { id: true },
+      }),
+    ]);
+
+    if (existingEmail) {
+      return res.status(409).json({
+        error: 'An account already uses this email. Sign in with that account or contact support to link it.',
+        code: 'ACCOUNT_LINKING_REQUIRED',
+      });
+    }
+    if (existingPhone) {
+      return res.status(409).json({
+        error: 'This phone number is already associated with a TransConnect account.',
+        code: 'PHONE_ALREADY_REGISTERED',
+      });
+    }
+
+    const password = await bcrypt.hash(randomBytes(32).toString('hex'), 12);
+    const user = await prisma.user.create({
+      data: {
+        email: identity.email,
+        password,
+        firstName,
+        lastName,
+        phone: phoneResult.normalizedNumber,
+        role: 'PASSENGER',
+        verified: true,
+        externalIdentities: {
+          create: {
+            issuer: identity.issuer,
+            subject: identity.subject,
+            provider: identity.provider,
+            emailAtLink: identity.email,
+          },
+        },
+      },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        phone: true,
+        role: true,
+        verified: true,
+      },
+    });
+
+    return res.status(201).json({ user });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      return res.status(409).json({
+        error: 'An account already uses this email, phone number, or Auth0 identity.',
+        code: 'PROFILE_CONFLICT',
+      });
+    }
+    console.error('Auth0 profile completion error:', error);
+    return res.status(500).json({ error: 'Failed to complete your TransConnect profile' });
+  }
+});
 
 async function issueEmailVerificationOtp(email: string, firstName?: string) {
   const otpResult = await sendOtpForIdentifier(email, 'email');

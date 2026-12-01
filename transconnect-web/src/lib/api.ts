@@ -11,6 +11,38 @@ const getApiBaseUrl = () => {
 };
 
 const API_URL = getApiBaseUrl();
+let auth0AccessToken: string | null = null;
+let auth0AccessTokenExpiresAt = 0;
+
+export const clearAuth0AccessToken = () => {
+  auth0AccessToken = null;
+  auth0AccessTokenExpiresAt = 0;
+};
+
+export const loadAuth0AccessToken = async () => {
+  const response = await fetch('/auth/access-token', {
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (response.status === 401) {
+    clearAuth0AccessToken();
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error('Unable to retrieve the Auth0 API access token');
+  }
+
+  const result = await response.json();
+  if (typeof result.token !== 'string' || !result.token) {
+    throw new Error('Auth0 did not return an API access token. Check the configured API audience.');
+  }
+
+  auth0AccessToken = result.token;
+  auth0AccessTokenExpiresAt = typeof result.expires_at === 'number'
+    ? result.expires_at * 1000
+    : Date.now() + 5 * 60 * 1000;
+  return auth0AccessToken;
+};
 
 export const api = axios.create({
   baseURL: API_URL,
@@ -22,7 +54,9 @@ export const api = axios.create({
 // Add auth token to requests if available
 api.interceptors.request.use((config) => {
   if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('token');
+    const token = auth0AccessToken && auth0AccessTokenExpiresAt > Date.now() + 30_000
+      ? auth0AccessToken
+      : localStorage.getItem('token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -35,11 +69,14 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401 || error.response?.status === 403) {
-      // Token is invalid or expired
       if (typeof window !== 'undefined') {
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
-        // Don't automatically redirect - let components handle it
+        const legacyToken = localStorage.getItem('token');
+        const requestAuthorization = error.config?.headers?.Authorization
+          ?? error.config?.headers?.get?.('Authorization');
+        if (legacyToken && requestAuthorization === `Bearer ${legacyToken}`) {
+          localStorage.removeItem('token');
+          localStorage.removeItem('user');
+        }
       }
     }
     return Promise.reject(error);
@@ -48,6 +85,11 @@ api.interceptors.response.use(
 
 // Auth API functions
 export const authApi = {
+  async getSession() {
+    const response = await api.get('/auth/session');
+    return response.data;
+  },
+
   async login(email: string, password: string) {
     const response = await api.post('/auth/login', { email, password });
     if (response.data.token && typeof window !== 'undefined') {
@@ -87,8 +129,8 @@ export const authApi = {
     return response.data;
   },
 
-  async requestPhoneOtp(phoneNumber: string) {
-    const response = await api.post('/auth/request-otp', { phoneNumber });
+  async requestPhoneOtp(phoneNumber: string, deliveryChannel: 'sms' | 'whatsapp' = 'sms') {
+    const response = await api.post('/auth/request-otp', { phoneNumber, deliveryChannel });
     return response.data;
   },
 
@@ -101,11 +143,17 @@ export const authApi = {
     return response.data;
   },
 
+  async completeAuth0Profile(profile: { firstName: string; lastName: string; phone: string }) {
+    const response = await api.post('/auth/profile/complete', profile);
+    return response.data;
+  },
+
   logout() {
     if (typeof window !== 'undefined') {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
     }
+    clearAuth0AccessToken();
   },
 
   getCurrentUser() {

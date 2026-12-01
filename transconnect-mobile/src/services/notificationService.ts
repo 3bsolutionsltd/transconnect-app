@@ -179,7 +179,7 @@ class NotificationService {
         return await this.scheduleNotification(
           'Trip Reminder',
           `Your trip from ${origin} to ${destination} is tomorrow at ${departureTime}. Don't forget to arrive 30 minutes early!`,
-          { date: reminderTime },
+          { type: Notifications.SchedulableTriggerInputTypes.DATE, date: reminderTime },
           { type: 'trip_reminder', travelDate, origin, destination }
         );
       }
@@ -215,7 +215,7 @@ class NotificationService {
         return await this.scheduleNotification(
           'Boarding Soon!',
           `Your bus from ${origin} to ${destination} departs in 2 hours. Time to head to the station!`,
-          { date: reminderTime },
+          { type: Notifications.SchedulableTriggerInputTypes.DATE, date: reminderTime },
           { type: 'boarding_reminder', travelDate, origin, destination }
         );
       }

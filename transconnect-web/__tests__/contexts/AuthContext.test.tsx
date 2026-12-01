@@ -56,13 +56,17 @@ describe('AuthContext', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     localStorage.clear();
+    mockAuthApi.loadAuth0AccessToken.mockResolvedValue(null);
+    mockAuthApi.clearAuth0AccessToken.mockImplementation(() => undefined);
     
     // Mock authApi methods
     mockAuthApi.authApi = {
+      getSession: jest.fn(),
       getCurrentUser: jest.fn(),
       getToken: jest.fn(),
       login: jest.fn(),
       register: jest.fn(),
+      completeAuth0Profile: jest.fn(),
       logout: jest.fn()
     } as any;
   });
@@ -84,6 +88,7 @@ describe('AuthContext', () => {
   it('should initialize with user when valid token exists', async () => {
     mockAuthApi.authApi.getCurrentUser.mockReturnValue(mockUser);
     mockAuthApi.authApi.getToken.mockReturnValue('valid-token');
+    mockAuthApi.authApi.getSession.mockResolvedValue({ user: mockUser });
 
     renderWithAuth(<TestComponent />);
 
@@ -93,6 +98,21 @@ describe('AuthContext', () => {
 
     expect(screen.getByTestId('authenticated')).toHaveTextContent('true');
     expect(screen.getByTestId('user')).toHaveTextContent(JSON.stringify(mockUser));
+  });
+
+  it('should initialize the user from an Auth0-backed API session', async () => {
+    mockAuthApi.loadAuth0AccessToken.mockResolvedValue('auth0-api-token');
+    mockAuthApi.authApi.getSession.mockResolvedValue({ user: mockUser });
+
+    renderWithAuth(<TestComponent />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('loading')).toHaveTextContent('false');
+    });
+
+    expect(screen.getByTestId('authenticated')).toHaveTextContent('true');
+    expect(screen.getByTestId('user')).toHaveTextContent(JSON.stringify(mockUser));
+    expect(mockAuthApi.authApi.getSession).toHaveBeenCalled();
   });
 
   it('should handle login successfully', async () => {
@@ -150,6 +170,7 @@ describe('AuthContext', () => {
     const user = userEvent.setup();
     mockAuthApi.authApi.getCurrentUser.mockReturnValue(mockUser);
     mockAuthApi.authApi.getToken.mockReturnValue('valid-token');
+    mockAuthApi.authApi.getSession.mockResolvedValue({ user: mockUser });
 
     renderWithAuth(<TestComponent />);
 
@@ -166,9 +187,7 @@ describe('AuthContext', () => {
   });
 
   it('should handle initialization errors gracefully', async () => {
-    mockAuthApi.authApi.getCurrentUser.mockImplementation(() => {
-      throw new Error('Invalid token');
-    });
+    mockAuthApi.authApi.getSession.mockRejectedValue(new Error('Invalid token'));
     mockAuthApi.authApi.getToken.mockReturnValue('invalid-token');
 
     const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
@@ -181,7 +200,7 @@ describe('AuthContext', () => {
 
     expect(screen.getByTestId('authenticated')).toHaveTextContent('false');
     expect(mockAuthApi.authApi.logout).toHaveBeenCalled();
-    expect(consoleSpy).toHaveBeenCalledWith('Error initializing auth:', expect.any(Error));
+    expect(consoleSpy).toHaveBeenCalledWith('Unable to initialize the TransConnect session:', expect.any(Error));
 
     consoleSpy.mockRestore();
   });

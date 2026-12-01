@@ -5,6 +5,7 @@ import { Eye, EyeOff, Mail, Lock, LogIn, Smartphone } from 'lucide-react';
 import { Heading, StyledButton } from '@/components/styled';
 import TransConnectLogo from '@/components/branding/TransConnectLogo';
 import { COPYRIGHT_ATTRIBUTION } from '@/lib/links';
+import { getGoogleLoginUrl } from '@/lib/auth0-login';
 import { useLogin } from '@/hooks/useLogin';
 
 export default function LoginPage() {
@@ -67,8 +68,15 @@ export default function LoginPage() {
           </div>
 
           <div className="grid grid-cols-2 gap-3 mb-4">
-            <button type="button" className="tc-social-btn">Google</button>
-            <button type="button" className="tc-social-btn">Facebook</button>
+            <a
+              href={getGoogleLoginUrl()}
+              className="tc-social-btn"
+            >
+              Continue with Google
+            </a>
+            <button type="button" className="tc-social-btn" disabled title="Facebook sign-in is not configured">
+              Facebook (unavailable)
+            </button>
           </div>
 
           <div className="tc-auth-separator"><span>or sign in with email</span></div>

@@ -31,7 +31,7 @@ export default function LoginScreen({ navigation }: any) {
     setIsLoading(true);
     try {
       await login({ email, password });
-      // If we reach here, login was successful
+      navigation.goBack();
     } catch (error: any) {
       console.error('Login screen error:', error);
 

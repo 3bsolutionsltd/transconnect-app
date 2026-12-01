@@ -56,6 +56,7 @@ jest.mock('qrcode', () => ({
 
 // Mock jwt for auth middleware
 jest.mock('jsonwebtoken', () => ({
+  decode: jest.fn().mockReturnValue(null),
   verify: jest.fn().mockReturnValue({
     userId: 'test-user-id',
     email: 'test@example.com',
@@ -71,7 +72,10 @@ const createTestUser = () => ({
   lastName: 'User',
   phone: '+256700000000',
   role: 'PASSENGER',
-  verified: true
+  verified: true,
+  roleId: null,
+  operatorUser: null,
+  fieldOperatorScopes: []
 });
 
 const createTestRoute = () => ({
@@ -126,9 +130,7 @@ describe('Booking Routes', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     // Auth middleware always calls user.findUnique — set a valid default so routes are reachable
-    mockPrisma.user.findUnique.mockResolvedValue({
-      id: 'test-user-id', email: 'test@example.com', role: 'PASSENGER', verified: true
-    });
+    mockPrisma.user.findUnique.mockResolvedValue(createTestUser());
   });
 
   describe('GET /bookings/my-bookings', () => {
@@ -275,10 +277,8 @@ describe('Booking Routes', () => {
 
     it('sends payment confirmation only after an operator confirms cash payment', async () => {
       mockPrisma.user.findUnique.mockResolvedValueOnce({
-        id: 'test-user-id',
-        email: 'test@example.com',
+        ...createTestUser(),
         role: 'ADMIN',
-        verified: true,
       });
       mockPrisma.booking.findUnique.mockResolvedValue({
         ...testBooking,

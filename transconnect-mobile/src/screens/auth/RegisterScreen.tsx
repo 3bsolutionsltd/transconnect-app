@@ -87,6 +87,7 @@ export default function RegisterScreen({ navigation }: any) {
         });
         return; // Exit early to prevent finally block
       }
+      navigation.goBack();
     } catch (error: any) {
       console.log('Registration error:', error.response?.data);
       

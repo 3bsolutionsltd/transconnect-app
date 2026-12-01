@@ -204,6 +204,9 @@ export const bookingsApi = {
   createBooking: (bookingData: any) =>
     apiClient.post('/bookings', bookingData),
 
+  createRoundTripBooking: (bookingData: any) =>
+    apiClient.post('/bookings/round-trip', bookingData),
+
   getSeatAvailability: (routeId: string, travelDate: string) =>
     apiClient.get(`/bookings/route/${routeId}/seats`, { params: { travelDate } }),
   

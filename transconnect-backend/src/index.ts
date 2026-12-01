@@ -104,8 +104,8 @@ app.use(cors({
       "https://admin-staging.transconnect.app",
       "https://api-staging.transconnect.app",
       // Legacy Render URLs
-      "https://transconnect-admin-staging.onrender.com",
-      "https://transconnect-web-staging.onrender.com",
+      "https://admin-staging.transconnect.app",
+      "https://staging.transconnect.app",
       // PesaPal payment iframe (sandbox + production)
       "https://cybqa.pesapal.com",
       "https://pay.pesapal.com",

@@ -16,7 +16,15 @@ import QRCode from 'react-native-qrcode-svg';
 import { notificationService } from '../../services/notificationService';
 
 export default function BookingConfirmationScreen({ route, navigation }: any) {
-  const { booking, route: routeData, searchParams, paymentRef, isCashPayment, isPaymentPending } = route.params;
+  const { booking, bookings: responseBookings, bookingOrder, route: routeData, searchParams, paymentRef, isCashPayment, isPaymentPending } = route.params;
+  const ticketBookings = responseBookings?.length ? responseBookings : [booking];
+  const hasGroupedOrder = Boolean(bookingOrder && ticketBookings.length > 1);
+  const legGroups = ['OUTBOUND', 'RETURN']
+    .map((legType) => ({
+      legType,
+      bookings: ticketBookings.filter((ticket: any) => ticket.legType === legType),
+    }))
+    .filter((leg) => leg.bookings.length > 0);
   const isPendingPayment = isCashPayment || isPaymentPending;
   const [qrData, setQrData] = useState('');
 
@@ -40,14 +48,32 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
 
     try {
       console.log('🔔 Scheduling trip notifications...');
-      
-      const notificationIds = await notificationService.scheduleAllTripNotifications(
-        searchParams.date,
-        routeData?.departureTime || '09:00',
-        searchParams.from,
-        searchParams.to,
-        paymentRef
-      );
+      const notificationLegs = hasGroupedOrder
+        ? legGroups.map((leg) => {
+            const ticket = leg.bookings[0];
+            const ticketRoute = ticket.route || routeData;
+            return {
+              date: ticket.travelDate,
+              departureTime: ticketRoute?.departureTime || '09:00',
+              from: ticket.boardingStop || ticketRoute?.origin,
+              to: ticket.alightingStop || ticketRoute?.destination,
+            };
+          })
+        : [{
+            date: searchParams.date,
+            departureTime: routeData?.departureTime || '09:00',
+            from: searchParams.from,
+            to: searchParams.to,
+          }];
+      const notificationIds = await Promise.all(notificationLegs.map((leg) =>
+        notificationService.scheduleAllTripNotifications(
+          leg.date,
+          leg.departureTime,
+          leg.from,
+          leg.to,
+          paymentRef
+        )
+      ));
 
       console.log('✅ Notifications scheduled:', notificationIds);
     } catch (error) {
@@ -60,8 +86,8 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
     try {
       await Share.share({
         message: isPendingPayment
-          ? `TransConnect Booking - Payment Pending\n\nRoute: ${searchParams.from} → ${searchParams.to}\nSeat: ${booking?.seatNumber}\nReference: ${paymentRef}\n\nYour booking will be confirmed after payment.`
-          : `TransConnect Booking\n\nRoute: ${searchParams.from} → ${searchParams.to}\nSeat: ${booking?.seatNumber}\nReference: ${paymentRef}\n\nShow this QR code when boarding.`,
+          ? `TransConnect Booking - Payment Pending\n\n${ticketBookings.map((ticket: any) => `${ticket.boardingStop || ticket.route?.origin} → ${ticket.alightingStop || ticket.route?.destination} · Seat ${ticket.seatNumber}`).join('\n')}\nReference: ${paymentRef}\n\nYour booking will be confirmed after payment.`
+          : `TransConnect Booking\n\n${ticketBookings.map((ticket: any) => `${ticket.boardingStop || ticket.route?.origin} → ${ticket.alightingStop || ticket.route?.destination} · Seat ${ticket.seatNumber}`).join('\n')}\nReference: ${paymentRef}\n\nShow the relevant QR code when boarding.`,
       });
     } catch (error) {
       console.error('Error sharing:', error);
@@ -97,35 +123,87 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
           </Text>
         </View>
 
-        {/* QR Code Card */}
-        <View style={styles.qrCard}>
-          <Text style={styles.qrTitle}>
-            {isPendingPayment ? 'Reservation QR Code' : 'Your Ticket QR Code'}
-          </Text>
-          <Text style={styles.qrSubtitle}>
-            {isPendingPayment ? 'Not valid for boarding until payment is confirmed' : 'Show this when boarding'}
-          </Text>
-          
-          <View style={styles.qrContainer}>
-            {qrData ? (
-              <QRCode
-                value={qrData}
-                size={200}
-                backgroundColor="white"
-                color="black"
-              />
-            ) : (
-              <View style={styles.qrPlaceholder}>
-                <Ionicons name="qr-code-outline" size={80} color="#D1D5DB" />
-              </View>
-            )}
+        {hasGroupedOrder ? (
+          <View>
+            <View style={styles.detailsCard}>
+              <Text style={styles.detailsTitle}>Return booking total</Text>
+              <Text style={styles.detailValue}>UGX {Number(bookingOrder.totalAmount || 0).toLocaleString()}</Text>
+              <Text style={styles.qrSubtitle}>Each passenger has a separate ticket QR code below.</Text>
+            </View>
+            {legGroups.map((leg) => {
+              const firstTicket = leg.bookings[0];
+              const ticketRoute = firstTicket.route || routeData;
+              const origin = firstTicket.boardingStop || ticketRoute?.origin;
+              const destination = firstTicket.alightingStop || ticketRoute?.destination;
+              return (
+                <View key={leg.legType} style={styles.qrCard}>
+                  <Text style={styles.qrTitle}>{leg.legType === 'OUTBOUND' ? 'Outbound ticket(s)' : 'Return ticket(s)'}</Text>
+                  <Text style={styles.detailValue}>{origin} → {destination}</Text>
+                  <Text style={styles.qrSubtitle}>
+                    {format(new Date(firstTicket.travelDate), 'EEEE, MMM dd, yyyy')} · {ticketRoute?.departureTime || 'TBA'}
+                  </Text>
+                  {leg.bookings.map((ticket: any) => (
+                    <View key={ticket.id} style={styles.groupedTicket}>
+                      <Text style={styles.detailValue}>
+                        Seat {ticket.seatNumber} · {ticket.passengerFirstName || booking?.user?.firstName || 'Passenger'} {ticket.passengerLastName || ''}
+                      </Text>
+                      {ticket.serviceClassName && (
+                        <Text style={styles.qrSubtitle}>
+                          {ticket.serviceClassName} · UGX {Number(ticket.totalAmount || 0).toLocaleString()}
+                        </Text>
+                      )}
+                      <View style={styles.qrContainer}>
+                        <QRCode
+                          value={JSON.stringify({
+                            bookingId: ticket.id,
+                            seatNumber: ticket.seatNumber,
+                            route: `${origin} → ${destination}`,
+                            date: ticket.travelDate,
+                            reference: paymentRef,
+                          })}
+                          size={160}
+                          backgroundColor="white"
+                          color="black"
+                        />
+                      </View>
+                      <Text style={styles.reference}>Ref: {ticket.id.slice(0, 8)}</Text>
+                    </View>
+                  ))}
+                </View>
+              );
+            })}
           </View>
+        ) : (
+          <>
+            {/* QR Code Card */}
+            <View style={styles.qrCard}>
+              <Text style={styles.qrTitle}>
+                {isPendingPayment ? 'Reservation QR Code' : 'Your Ticket QR Code'}
+              </Text>
+              <Text style={styles.qrSubtitle}>
+                {isPendingPayment ? 'Not valid for boarding until payment is confirmed' : 'Show this when boarding'}
+              </Text>
 
-          <Text style={styles.reference}>Ref: {paymentRef}</Text>
-        </View>
+              <View style={styles.qrContainer}>
+                {qrData ? (
+                  <QRCode
+                    value={qrData}
+                    size={200}
+                    backgroundColor="white"
+                    color="black"
+                  />
+                ) : (
+                  <View style={styles.qrPlaceholder}>
+                    <Ionicons name="qr-code-outline" size={80} color="#D1D5DB" />
+                  </View>
+                )}
+              </View>
 
-        {/* Booking Details Card */}
-        <View style={styles.detailsCard}>
+              <Text style={styles.reference}>Ref: {paymentRef}</Text>
+            </View>
+
+            {/* Booking Details Card */}
+            <View style={styles.detailsCard}>
           <Text style={styles.detailsTitle}>Trip Details</Text>
           
           <View style={styles.detailRow}>
@@ -210,6 +288,8 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
             </View>
           )}
         </View>
+          </>
+        )}
 
         {/* Trip Reminder Info */}
         {!isPendingPayment && <View style={styles.reminderInfo}>
@@ -316,6 +396,13 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 2,
     borderColor: '#E5E7EB',
+  },
+  groupedTicket: {
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: '#E5E7EB',
+    marginTop: 16,
+    paddingTop: 16,
   },
   qrPlaceholder: {
     width: 200,

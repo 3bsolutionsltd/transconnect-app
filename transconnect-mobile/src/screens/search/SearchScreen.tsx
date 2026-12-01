@@ -53,7 +53,7 @@ interface Route {
 }
 
 export default function SearchScreen({ route, navigation }: any) {
-  const { from, to, date, passengers } = route.params || {};
+  const { from, to, date, passengers, tripContext } = route.params || {};
   const [selectedRoute, setSelectedRoute] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<'price' | 'time' | 'duration'>('price');
   const [filterBy, setFilterBy] = useState<'all' | 'morning' | 'afternoon' | 'evening'>('all');
@@ -122,6 +122,7 @@ export default function SearchScreen({ route, navigation }: any) {
       route: selectedRouteData,
       passengers,
       searchParams: { from, to, date },
+      tripContext,
     });
   };
 
@@ -240,8 +241,10 @@ export default function SearchScreen({ route, navigation }: any) {
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
         <View style={styles.searchInfo}>
-          <View style={styles.routeInfo}>
-            <Text style={styles.routeText}>{from} → {to}</Text>
+          <View style={styles.searchRouteInfo}>
+            <Text style={styles.routeText}>
+              {tripContext?.leg === 'return' ? 'Return: ' : ''}{from} → {to}
+            </Text>
             <Text style={styles.dateText}>{date ? format(new Date(date), 'MMM dd, yyyy') : 'Date not set'}</Text>
           </View>
           <Text style={styles.passengerText}>{passengers} passenger{passengers > 1 ? 's' : ''}</Text>
@@ -555,7 +558,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  routeInfo: {
+  searchRouteInfo: {
     flex: 1,
   },
   routeText: {

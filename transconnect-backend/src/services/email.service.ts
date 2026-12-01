@@ -93,6 +93,7 @@ export class EmailService {
       seatNumber: string;
       amount: number;
       qrCode: string;
+      paymentStatus?: string;
     }
   ): Promise<{ success: boolean; messageId?: string; error?: string }> {
     const template = this.getBookingConfirmationTemplate(bookingData);
@@ -172,6 +173,7 @@ export class EmailService {
    */
   private getBookingConfirmationTemplate(data: any): EmailTemplate {
     const subject = `Booking Confirmed - ${data.bookingId}`;
+    const amountLabel = data.paymentStatus === 'COMPLETED' ? 'Amount Paid' : 'Amount Due';
     
     const html = `
       <!DOCTYPE html>
@@ -224,7 +226,7 @@ export class EmailService {
                 <span>${data.seatNumber}</span>
               </div>
               <div class="detail-row">
-                <span><strong>Amount Paid:</strong></span>
+                <span><strong>${amountLabel}:</strong></span>
                 <span>UGX ${data.amount.toLocaleString()}</span>
               </div>
             </div>
@@ -269,7 +271,7 @@ Booking Details:
 - Date: ${data.date}
 - Departure Time: ${data.time}
 - Seat Number: ${data.seatNumber}
-- Amount Paid: UGX ${data.amount.toLocaleString()}
+- ${amountLabel}: UGX ${data.amount.toLocaleString()}
 
 Your QR Code: ${data.qrCode}
 

@@ -13,7 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { format } from 'date-fns';
+import { addDays, format } from 'date-fns';
 import { routesApi } from '../../services/api';
 
 const UGANDA_CITIES = [
@@ -26,7 +26,9 @@ export default function HomeScreen({ navigation }: any) {
   const [fromLocation, setFromLocation] = useState('');
   const [toLocation, setToLocation] = useState('');
   const [departureDate, setDepartureDate] = useState(new Date());
-  const [showDatePicker, setShowDatePicker] = useState(false);
+  const [returnDate, setReturnDate] = useState(addDays(new Date(), 1));
+  const [datePickerTarget, setDatePickerTarget] = useState<'departure' | 'return' | null>(null);
+  const [tripType, setTripType] = useState<'one-way' | 'return'>('one-way');
   const [passengers, setPassengers] = useState(1);
   const [showFromSuggestions, setShowFromSuggestions] = useState(false);
   const [showToSuggestions, setShowToSuggestions] = useState(false);
@@ -83,9 +85,17 @@ export default function HomeScreen({ navigation }: any) {
   };
 
   const handleDateChange = (event: any, selectedDate?: Date) => {
-    setShowDatePicker(false);
+    const target = datePickerTarget;
+    setDatePickerTarget(null);
     if (selectedDate) {
-      setDepartureDate(selectedDate);
+      if (target === 'departure') {
+        setDepartureDate(selectedDate);
+        if (returnDate <= selectedDate) {
+          setReturnDate(addDays(selectedDate, 1));
+        }
+      } else if (target === 'return') {
+        setReturnDate(selectedDate);
+      }
     }
   };
 
@@ -109,6 +119,11 @@ export default function HomeScreen({ navigation }: any) {
       setToError('Destination must be different from departure');
       hasError = true;
     }
+
+    if (tripType === 'return' && returnDate <= departureDate) {
+      Alert.alert('Invalid return date', 'Choose a return date after your outbound date.');
+      hasError = true;
+    }
     
     if (hasError) return;
 
@@ -117,6 +132,13 @@ export default function HomeScreen({ navigation }: any) {
       to: trimmedTo,
       date: departureDate.toISOString(),
       passengers,
+      ...(tripType === 'return' && {
+        tripContext: {
+          journeyType: 'return',
+          leg: 'outbound',
+          returnDate: returnDate.toISOString(),
+        },
+      }),
     });
   };
 
@@ -217,11 +239,26 @@ export default function HomeScreen({ navigation }: any) {
             </View>
           </View>
 
+          <View style={styles.tripTypeRow}>
+            {(['one-way', 'return'] as const).map((type) => (
+              <TouchableOpacity
+                key={type}
+                style={[styles.tripTypeButton, tripType === type && styles.tripTypeButtonSelected]}
+                onPress={() => setTripType(type)}
+              >
+                <Text style={[styles.tripTypeText, tripType === type && styles.tripTypeTextSelected]}>
+                  {type === 'one-way' ? 'One way' : 'Return'}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
           <View style={styles.row}>
             <TouchableOpacity
               style={[styles.inputGroup, styles.dateInput]}
-              onPress={() => setShowDatePicker(true)}
+              onPress={() => setDatePickerTarget('departure')}
             >
+              <Text style={styles.inputLabel}>Departure</Text>
               <View style={styles.inputWithIcon}>
                 <Ionicons name="calendar-outline" size={20} color="#6B7280" />
                 <Text style={styles.dateText}>
@@ -230,7 +267,44 @@ export default function HomeScreen({ navigation }: any) {
               </View>
             </TouchableOpacity>
 
-            <View style={[styles.inputGroup, styles.passengerInput]}>
+            {tripType === 'return' ? (
+              <TouchableOpacity
+                style={[styles.inputGroup, styles.dateInput, styles.returnDateInput]}
+                onPress={() => setDatePickerTarget('return')}
+              >
+                <Text style={styles.inputLabel}>Return</Text>
+                <View style={styles.inputWithIcon}>
+                  <Ionicons name="calendar-outline" size={20} color="#6B7280" />
+                  <Text style={styles.dateText}>{format(returnDate, 'MMM dd, yyyy')}</Text>
+                </View>
+              </TouchableOpacity>
+            ) : (
+              <View style={[styles.inputGroup, styles.passengerInput]}>
+                <Text style={styles.inputLabel}>Passengers</Text>
+                <View style={styles.passengerControls}>
+                  <TouchableOpacity
+                    style={[styles.passengerButton, passengers <= 1 && styles.disabledButton]}
+                    onPress={decrementPassengers}
+                    disabled={passengers <= 1}
+                  >
+                    <Ionicons name="remove" size={20} color={passengers <= 1 ? '#D1D5DB' : '#3B82F6'} />
+                  </TouchableOpacity>
+                  <Text style={styles.passengerCount}>{passengers}</Text>
+                  <TouchableOpacity
+                    style={[styles.passengerButton, passengers >= 8 && styles.disabledButton]}
+                    onPress={incrementPassengers}
+                    disabled={passengers >= 8}
+                  >
+                    <Ionicons name="add" size={20} color={passengers >= 8 ? '#D1D5DB' : '#3B82F6'} />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+          </View>
+
+          {tripType === 'return' && (
+            <View style={styles.passengerRow}>
+              <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Passengers</Text>
               <View style={styles.passengerControls}>
                 <TouchableOpacity
@@ -249,8 +323,9 @@ export default function HomeScreen({ navigation }: any) {
                   <Ionicons name="add" size={20} color={passengers >= 8 ? '#D1D5DB' : '#3B82F6'} />
                 </TouchableOpacity>
               </View>
+              </View>
             </View>
-          </View>
+          )}
 
           <TouchableOpacity style={styles.searchButton} onPress={handleSearchRoutes}>
             <Ionicons name="search" size={20} color="#FFFFFF" />
@@ -311,12 +386,12 @@ export default function HomeScreen({ navigation }: any) {
           </View>
         </View>
 
-        {showDatePicker && (
+        {datePickerTarget && (
           <DateTimePicker
-            value={departureDate}
+            value={datePickerTarget === 'departure' ? departureDate : returnDate}
             mode="date"
             display="default"
-            minimumDate={new Date()}
+            minimumDate={datePickerTarget === 'departure' ? new Date() : addDays(departureDate, 1)}
             onChange={handleDateChange}
           />
         )}
@@ -443,9 +518,41 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 20,
   },
+  tripTypeRow: {
+    flexDirection: 'row',
+    backgroundColor: '#F3F4F6',
+    borderRadius: 10,
+    padding: 4,
+    marginBottom: 16,
+  },
+  tripTypeButton: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  tripTypeButtonSelected: {
+    backgroundColor: '#FFFFFF',
+    elevation: 1,
+  },
+  tripTypeText: {
+    color: '#6B7280',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  tripTypeTextSelected: {
+    color: '#2563EB',
+  },
+  passengerRow: {
+    marginBottom: 20,
+  },
   dateInput: {
     flex: 1,
     marginRight: 8,
+  },
+  returnDateInput: {
+    marginLeft: 8,
+    marginRight: 0,
   },
   inputWithIcon: {
     flexDirection: 'row',
