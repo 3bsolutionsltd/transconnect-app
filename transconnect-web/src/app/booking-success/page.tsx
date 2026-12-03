@@ -182,6 +182,18 @@ function BookingSuccessContent() {
                   UGX {(booking.ticketSubtotal ?? booking.totalAmount)?.toLocaleString()}
                 </div>
               </div>
+              {Array.isArray(booking.otherCharges) && booking.otherCharges.map((charge: { id: string; name: string; amount: number }) => (
+                <div key={charge.id}>
+                  <div className="text-sm text-gray-600">{charge.name}</div>
+                  <div className="font-semibold">UGX {Number(charge.amount).toLocaleString()}</div>
+                </div>
+              ))}
+              {Number(booking.discountAmount) > 0 && (
+                <div>
+                  <div className="text-sm text-gray-600">Discount</div>
+                  <div className="font-semibold text-green-700">−UGX {Number(booking.discountAmount).toLocaleString()}</div>
+                </div>
+              )}
               {Number(booking.feeAmount) > 0 && (
                 <div>
                   <div className="text-sm text-gray-600">Payment service fee</div>

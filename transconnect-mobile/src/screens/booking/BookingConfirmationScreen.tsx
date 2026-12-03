@@ -129,6 +129,18 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
               <Text style={styles.detailsTitle}>{bookingOrder.type === 'MULTI_SEAT' ? 'Booking total' : 'Return booking total'}</Text>
               <Text style={styles.detailLabel}>Ticket subtotal</Text>
               <Text style={styles.detailValue}>UGX {Number(feeQuote?.subtotal ?? bookingOrder.totalAmount ?? 0).toLocaleString()}</Text>
+              {feeQuote?.otherCharges?.map((charge: { id: string; name: string; amount: number }) => (
+                <React.Fragment key={charge.id}>
+                  <Text style={styles.detailLabel}>{charge.name}</Text>
+                  <Text style={styles.detailValue}>UGX {Number(charge.amount).toLocaleString()}</Text>
+                </React.Fragment>
+              ))}
+              {Number(feeQuote?.discountAmount) > 0 && (
+                <>
+                  <Text style={styles.detailLabel}>Discount</Text>
+                  <Text style={styles.detailValue}>−UGX {Number(feeQuote.discountAmount).toLocaleString()}</Text>
+                </>
+              )}
               {Number(feeQuote?.feeAmount) > 0 && (
                 <>
                   <Text style={styles.detailLabel}>Payment service fee</Text>
@@ -238,6 +250,18 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
               <Text style={styles.detailValue}>
                 UGX {Number(feeQuote?.subtotal ?? booking?.totalAmount ?? 0).toLocaleString()}
               </Text>
+              {feeQuote?.otherCharges?.map((charge: { id: string; name: string; amount: number }) => (
+                <React.Fragment key={charge.id}>
+                  <Text style={styles.detailLabel}>{charge.name}</Text>
+                  <Text style={styles.detailValue}>UGX {Number(charge.amount).toLocaleString()}</Text>
+                </React.Fragment>
+              ))}
+              {Number(feeQuote?.discountAmount) > 0 && (
+                <>
+                  <Text style={styles.detailLabel}>Discount</Text>
+                  <Text style={styles.detailValue}>−UGX {Number(feeQuote.discountAmount).toLocaleString()}</Text>
+                </>
+              )}
               {Number(feeQuote?.feeAmount) > 0 && (
                 <Text style={styles.detailLabel}>
                   Service fee UGX {Number(feeQuote.feeAmount).toLocaleString()}

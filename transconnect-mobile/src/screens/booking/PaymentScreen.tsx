@@ -575,6 +575,20 @@ export default function PaymentScreen({ route, navigation }: any) {
               UGX {Number(feeQuote?.subtotal ?? displayTotalAmount).toLocaleString()}
             </Text>
           </View>
+          {feeQuote?.otherCharges?.map((charge: { id: string; name: string; amount: number }) => (
+            <View style={styles.summaryRow} key={charge.id}>
+              <Text style={styles.summaryLabel}>{charge.name}</Text>
+              <Text style={styles.summaryValue}>UGX {Number(charge.amount).toLocaleString()}</Text>
+            </View>
+          ))}
+          {Number(feeQuote?.discountAmount) > 0 && (
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Discount</Text>
+              <Text style={[styles.summaryValue, { color: '#15803D' }]}>
+                −UGX {Number(feeQuote.discountAmount).toLocaleString()}
+              </Text>
+            </View>
+          )}
           <View style={styles.summaryRow}>
             <Text style={styles.summaryLabel}>Payment service fee</Text>
             <Text style={styles.summaryValue}>

@@ -27,6 +27,8 @@ export default function BookingsPage() {
   const [modifyingId, setModifyingId] = useState<string | null>(null);
   const [newDate, setNewDate] = useState('');
   const [checkingStatusId, setCheckingStatusId] = useState<string | null>(null);
+  const [selectedBookingIds, setSelectedBookingIds] = useState<string[]>([]);
+  const [selectionError, setSelectionError] = useState('');
   const [confirmDialog, setConfirmDialog] = useState<{
     isOpen: boolean;
     title: string;
@@ -89,6 +91,7 @@ export default function BookingsPage() {
       const token = localStorage.getItem('token');
       const result = await getMyBookings(token);
       setBookings(result);
+      setSelectedBookingIds([]);
     } catch (err: any) {
       console.error('Error loading bookings:', err);
       setError(err.response?.data?.message || 'Failed to load bookings');
@@ -110,7 +113,10 @@ export default function BookingsPage() {
   };
 
   const isCashBooking = (booking: any) => {
-    return booking?.payment?.method === 'CASH' || booking?.paymentMethod === 'CASH' || booking?.isCashPayment === true;
+    return booking?.payment?.method === 'CASH' ||
+      booking?.bookingOrder?.payment?.method === 'CASH' ||
+      booking?.paymentMethod === 'CASH' ||
+      booking?.isCashPayment === true;
   };
 
   const hasCashGraceExpired = (booking: any) => {
@@ -364,6 +370,78 @@ export default function BookingsPage() {
     return booking.status === 'PENDING' && !isBookingExpired(booking);
   };
 
+  const getPaymentGroupIds = (booking: any): string[] => {
+    const groupBookings = booking?.bookingOrder?.bookings;
+    return Array.isArray(groupBookings) && groupBookings.length > 0
+      ? groupBookings.map((item: any) => item.id)
+      : [booking.id];
+  };
+
+  const canSelectForBulkPayment = (booking: any) => {
+    const paymentStatus = booking?.bookingOrder?.payment?.status || booking?.payment?.status;
+    const groupBookings = booking?.bookingOrder?.bookings;
+    return canPayBooking(booking) &&
+      paymentStatus !== 'PENDING' &&
+      paymentStatus !== 'COMPLETED' &&
+      (!Array.isArray(groupBookings) || groupBookings.every((item: any) => item.status === 'PENDING'));
+  };
+
+  const canAddPaymentGroup = (booking: any) => {
+    const groupIds = getPaymentGroupIds(booking);
+    if (groupIds.every((id) => selectedBookingIds.includes(id))) return true;
+
+    const selectedBookings = bookings.filter((item) => selectedBookingIds.includes(item.id));
+    const selectedOrderIds = new Set(
+      selectedBookings.map((item) => item.bookingOrderId).filter(Boolean)
+    );
+    const selectedUngrouped = selectedBookings.some((item) => !item.bookingOrderId);
+    const bookingOrderId = booking.bookingOrderId || booking.bookingOrder?.id;
+    const groupConflict = bookingOrderId
+      ? selectedUngrouped || (selectedOrderIds.size > 0 && !selectedOrderIds.has(bookingOrderId))
+      : selectedOrderIds.size > 0;
+    const newIds = groupIds.filter((id) => !selectedBookingIds.includes(id));
+    return !groupConflict && selectedBookingIds.length + newIds.length <= 10;
+  };
+
+  const togglePaymentGroup = (booking: any) => {
+    const groupIds = getPaymentGroupIds(booking);
+    const allSelected = groupIds.every((id) => selectedBookingIds.includes(id));
+    setSelectionError('');
+    setSelectedBookingIds((current) => allSelected
+      ? current.filter((id) => !groupIds.includes(id))
+      : Array.from(new Set([...current, ...groupIds])));
+  };
+
+  const handlePaySelected = () => {
+    const selectedBookings = bookings.filter((booking) => selectedBookingIds.includes(booking.id));
+    if (selectedBookings.length !== selectedBookingIds.length || selectedBookings.length === 0) {
+      setSelectionError('Refresh your bookings and select the tickets again.');
+      return;
+    }
+
+    const firstBooking = selectedBookings[0];
+    const orderId = firstBooking.bookingOrderId || firstBooking.bookingOrder?.id;
+    const bookingData = orderId
+      ? {
+          ...firstBooking,
+          bookingOrderId: orderId,
+          totalAmount: firstBooking.bookingOrder?.totalAmount ?? selectedBookings.reduce((sum, item) => sum + Number(item.totalAmount || 0), 0),
+          groupedBookings: firstBooking.bookingOrder?.bookings || selectedBookings,
+        }
+      : selectedBookings.length === 1
+        ? firstBooking
+        : {
+            ...firstBooking,
+            bookingIds: selectedBookingIds,
+            totalAmount: selectedBookings.reduce((sum, item) => sum + Number(item.totalAmount || 0), 0),
+            groupedBookings: selectedBookings,
+          };
+    const params = new URLSearchParams({
+      booking: encodeURIComponent(JSON.stringify(bookingData)),
+    });
+    window.location.href = `/payment?${params.toString()}`;
+  };
+
   const metrics = useMemo(() => {
     const totalBookings = bookings.length;
     const upcoming = bookings.filter((b) => ['PENDING', 'CONFIRMED'].includes((b.status || '').toUpperCase())).length;
@@ -405,7 +483,15 @@ export default function BookingsPage() {
 
   useEffect(() => {
     setCurrentPage(1);
+    setSelectedBookingIds([]);
+    setSelectionError('');
   }, [searchTerm, statusFilter]);
+
+  const selectedBookings = bookings.filter((booking) => selectedBookingIds.includes(booking.id));
+  const selectedTicketSubtotal = selectedBookings.reduce(
+    (sum, booking) => sum + Number(booking.totalAmount || 0),
+    0
+  );
 
   useEffect(() => {
     if (currentPage > totalPages) {
@@ -545,6 +631,32 @@ export default function BookingsPage() {
           </div>
         </div>
 
+        <p className="mb-3 text-xs text-gray-600">
+          Select pending online tickets to pay together (up to 10). Tickets already in an order are selected as a complete group.
+        </p>
+        {selectionError && (
+          <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+            {selectionError}
+          </div>
+        )}
+        {selectedBookingIds.length > 0 && (
+          <div className="mb-3 flex flex-col gap-3 rounded-xl border border-teal-200 bg-teal-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="text-sm text-teal-900">
+              <strong>{selectedBookingIds.length} ticket{selectedBookingIds.length === 1 ? '' : 's'} selected</strong>
+              <span className="ml-2">Ticket subtotal: UGX {Math.round(selectedTicketSubtotal).toLocaleString()}</span>
+              <span className="block text-xs text-teal-800">Final charges and payment fees are confirmed before payment.</span>
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setSelectedBookingIds([])} className="border-teal-300 text-teal-900">
+                Clear selection
+              </Button>
+              <Button onClick={handlePaySelected} className="bg-[#00a56a] text-white hover:bg-[#008f5c]">
+                Pay selected
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Bookings Table */}
         {visibleBookings.length === 0 ? (
           <Card>
@@ -560,9 +672,12 @@ export default function BookingsPage() {
         ) : (
           <div className="bg-white border border-[#e7eef8] rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[980px] text-sm">
+              <table className="w-full min-w-[1020px] text-sm">
                 <thead className="bg-[#edf3fb] text-[#87a0bf]">
                   <tr>
+                    <th className="w-10 px-3 py-2.5">
+                      <span className="sr-only">Select tickets for payment</span>
+                    </th>
                     <th className="text-left px-4 py-2.5 text-[10px] uppercase tracking-wide font-semibold">Booking ID</th>
                     <th className="text-left px-4 py-2.5 text-[10px] uppercase tracking-wide font-semibold">Route</th>
                     <th className="text-left px-4 py-2.5 text-[10px] uppercase tracking-wide font-semibold">Operator</th>
@@ -581,6 +696,9 @@ export default function BookingsPage() {
                     const bookingCode = `#${String(booking.id || '').slice(-8).toUpperCase()}`;
                     const busModel = getBusModel(booking);
                     const bookingAmenities = parseAmenities(booking?.route?.bus?.amenities || booking?.route?.amenities).slice(0, 2);
+                    const paymentGroupIds = getPaymentGroupIds(booking);
+                    const isPaymentGroupSelected = paymentGroupIds.every((id) => selectedBookingIds.includes(id));
+                    const canSelect = canSelectForBulkPayment(booking) && canAddPaymentGroup(booking);
 
                     return (
                       <tr
@@ -589,6 +707,18 @@ export default function BookingsPage() {
                           getDisplayStatus(booking).toUpperCase().includes('PENDING') ? 'bg-[#fffdf7]' : ''
                         }`}
                       >
+                        <td className="px-3 py-3.5">
+                          {canSelectForBulkPayment(booking) && (
+                            <input
+                              type="checkbox"
+                              aria-label={`Select booking ${bookingCode} for combined payment`}
+                              checked={isPaymentGroupSelected}
+                              disabled={!canSelect}
+                              onChange={() => togglePaymentGroup(booking)}
+                              className="h-4 w-4 rounded border-gray-300 text-teal-700 focus:ring-teal-600 disabled:opacity-40"
+                            />
+                          )}
+                        </td>
                         <td className="px-4 py-3.5">
                           <div className="font-semibold text-[#214c86] text-xs">{bookingCode}</div>
                         </td>

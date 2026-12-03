@@ -25,6 +25,25 @@ export default function RoutePage({ params }: { params: { id: string } }) {
   const operatorSlug = searchParams.get('operatorSlug');
   const returnDate = searchParams.get('returnDate');
   const returnTo = operatorSlug ? `/operator/${encodeURIComponent(operatorSlug)}` : undefined;
+  const updateReturnDate = (date: string) => {
+    const nextParams = new URLSearchParams(searchParams.toString());
+    nextParams.set('returnDate', date);
+    router.replace(`/route/${encodeURIComponent(id)}?${nextParams.toString()}`);
+  };
+  const continueOneWay = () => {
+    const nextParams = new URLSearchParams(searchParams.toString());
+    nextParams.delete('returnDate');
+    const query = nextParams.toString();
+    router.replace(`/route/${encodeURIComponent(id)}${query ? `?${query}` : ''}`);
+  };
+  const handleTravelDateChange = (date: string) => {
+    setTravelDate(date);
+    if (returnDate && returnDate <= date) {
+      const nextDay = new Date(`${date}T12:00:00`);
+      nextDay.setDate(nextDay.getDate() + 1);
+      updateReturnDate(`${nextDay.getFullYear()}-${String(nextDay.getMonth() + 1).padStart(2, '0')}-${String(nextDay.getDate()).padStart(2, '0')}`);
+    }
+  };
   const serviceClasses = route
     ? resolveServiceClasses(route.serviceClasses, route)
     : [];
@@ -111,6 +130,16 @@ export default function RoutePage({ params }: { params: { id: string } }) {
             </StyledButton>
           </Link>
         </div>
+
+        {returnDate && (
+          <div role="status" className="mb-5 rounded-xl border border-teal-200 bg-teal-50 p-4 text-teal-950">
+            <p className="font-bold">Round trip selected</p>
+            <p className="mt-1 text-sm">
+              Outbound: {new Date(`${travelDate}T00:00:00`).toLocaleDateString()} · Return: {new Date(`${returnDate}T00:00:00`).toLocaleDateString()}
+            </p>
+            <p className="mt-1 text-sm">Choose outbound seats, then select a return service and seats before checkout.</p>
+          </div>
+        )}
 
         <StyledCard variant="elevated" className="mb-6">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between mb-6 gap-4">
@@ -218,7 +247,7 @@ export default function RoutePage({ params }: { params: { id: string } }) {
             <input
               type="date"
               value={travelDate}
-              onChange={(e) => setTravelDate(e.target.value)}
+              onChange={(e) => handleTravelDateChange(e.target.value)}
               min={new Date().toISOString().split('T')[0]}
               className="tc-input"
             />
@@ -259,6 +288,8 @@ export default function RoutePage({ params }: { params: { id: string } }) {
                     outboundSelectedSeats={selectedSeats}
                     outboundServiceClasses={serviceClasses}
                     returnDate={returnDate}
+                    onReturnDateChange={updateReturnDate}
+                    onContinueOneWay={continueOneWay}
                   />
                 </>
               ) : (

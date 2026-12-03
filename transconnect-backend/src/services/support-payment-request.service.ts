@@ -1,9 +1,9 @@
-import { PaymentMethod, Prisma } from '@prisma/client';
+import { BookingAdjustmentType, PaymentMethod, Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { prisma } from '../lib/prisma';
 import { EmailService } from './email.service';
 import { PaymentGatewayFactory, StandardPaymentRequest } from './payment-gateway.factory';
-import { calculatePaymentFeeQuote } from './payment-fee.service';
+import { calculateDiscountAmount, calculatePaymentFeeQuote } from './payment-fee.service';
 
 const escapeHtml = (value: string) => value
   .replace(/&/g, '&amp;')
@@ -26,6 +26,15 @@ export class SupportPaymentLinkError extends Error {
 export async function createSupportPaymentRequest(
   bookingIds: string[],
   actor: { id: string; role: string },
+  options: {
+    recipientEmail?: string;
+    alternateEmailConfirmed?: boolean;
+    discount?: {
+      amountType: BookingAdjustmentType;
+      value: number;
+      reason?: string;
+    };
+  } = {},
 ) {
   const uniqueBookingIds = Array.from(new Set(bookingIds));
   if (uniqueBookingIds.length !== bookingIds.length || uniqueBookingIds.length < 1 || uniqueBookingIds.length > 20) {
@@ -87,28 +96,97 @@ export async function createSupportPaymentRequest(
     }
 
     const passenger = bookings[0].user;
-    if (!passenger.email) {
+    if (!passenger.email && !options.recipientEmail) {
       throw new Error('The passenger account has no email address for the payment request');
+    }
+    const recipientEmail = options.recipientEmail?.trim() || passenger.email;
+    if (!recipientEmail) throw new Error('A valid email address is required for the payment request');
+    if (
+      recipientEmail.toLowerCase() !== passenger.email?.toLowerCase() &&
+      !options.alternateEmailConfirmed
+    ) {
+      throw new Error('Confirm that the passenger requested delivery to this alternate email');
     }
 
     const subtotal = bookings.reduce((sum, booking) => sum + booking.totalAmount, 0);
-    const feeConfig = await tx.paymentFeeConfig.findUnique({ where: { method: PaymentMethod.PESAPAL } });
-    const feeQuote = calculatePaymentFeeQuote(PaymentMethod.PESAPAL, subtotal, feeConfig);
+    const discountAmount = options.discount
+      ? calculateDiscountAmount(subtotal, options.discount.amountType, options.discount.value)
+      : existingOrder?.discountAmount || 0;
+    const discountReason = options.discount?.reason?.trim();
+    if (options.discount && !discountReason) {
+      throw new Error('A reason is required when applying a discount');
+    }
+    const discountFields = options.discount
+      ? {
+          discountType: options.discount.amountType,
+          discountValue: options.discount.value,
+          discountAmount,
+          discountReason,
+          discountAppliedById: actor.id,
+          discountAppliedAt: new Date(),
+        }
+      : existingOrder
+        ? {
+            discountType: existingOrder.discountType,
+            discountValue: existingOrder.discountValue,
+            discountAmount: existingOrder.discountAmount,
+            discountReason: existingOrder.discountReason,
+            discountAppliedById: existingOrder.discountAppliedById,
+            discountAppliedAt: existingOrder.discountAppliedAt,
+          }
+        : {
+            discountType: null,
+            discountValue: null,
+            discountAmount: 0,
+            discountReason: null,
+            discountAppliedById: null,
+            discountAppliedAt: null,
+          };
+    const [feeConfig, otherChargeConfigs] = await Promise.all([
+      tx.paymentFeeConfig.findUnique({ where: { method: PaymentMethod.PESAPAL } }),
+      tx.bookingOtherChargeConfig.findMany({
+        where: { enabled: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+    const feeQuote = calculatePaymentFeeQuote(
+      PaymentMethod.PESAPAL,
+      subtotal,
+      feeConfig,
+      otherChargeConfigs,
+      { amount: discountAmount },
+    );
     const previousOrder = existingOrder
       ? {
           id: existingOrder.id,
           type: existingOrder.type,
           paymentStatus: existingOrder.paymentStatus,
           totalAmount: existingOrder.totalAmount,
+          discountType: existingOrder.discountType,
+          discountValue: existingOrder.discountValue,
+          discountAmount: existingOrder.discountAmount,
+          discountReason: existingOrder.discountReason,
+          discountAppliedById: existingOrder.discountAppliedById,
+          discountAppliedAt: existingOrder.discountAppliedAt,
         }
       : null;
     const order = existingOrder
       ? await tx.bookingOrder.update({
           where: { id: existingOrder.id },
-          data: { type: 'SUPPORT_PAYMENT', paymentStatus: 'PENDING', totalAmount: subtotal },
+          data: {
+            type: 'SUPPORT_PAYMENT',
+            paymentStatus: 'PENDING',
+            totalAmount: subtotal,
+            ...discountFields,
+          },
         })
       : await tx.bookingOrder.create({
-          data: { userId: passenger.id, type: 'SUPPORT_PAYMENT', totalAmount: subtotal },
+          data: {
+            userId: passenger.id,
+            type: 'SUPPORT_PAYMENT',
+            totalAmount: subtotal,
+            ...discountFields,
+          },
         });
 
     if (!existingOrder) {
@@ -151,13 +229,16 @@ export async function createSupportPaymentRequest(
             requestedByUserId: actor.id,
             requestedByRole: actor.role,
             requestedAt: new Date().toISOString(),
+            recipientEmail,
+            deliveryChannel: 'EMAIL',
             bookingIds: uniqueBookingIds,
+            ...(options.discount ? { discountReason: options.discount.reason?.trim() } : {}),
           },
         },
       },
     });
 
-    return { bookings, passenger, order, payment, feeQuote, previousOrder };
+    return { bookings, passenger, recipientEmail, order, payment, feeQuote, previousOrder };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
   let checkoutUrl: string | null = null;
@@ -211,6 +292,9 @@ export async function createSupportPaymentRequest(
         metadata: {
           paymentId: prepared.payment.id,
           bookingOrderId: prepared.order.id,
+          recipientEmail: prepared.recipientEmail,
+          deliveryChannel: 'EMAIL',
+          ...(options.discount ? { discountReason: options.discount.reason?.trim() } : {}),
           feeQuote: { ...prepared.feeQuote },
         },
       })),
@@ -221,11 +305,17 @@ export async function createSupportPaymentRequest(
     );
     const safeCheckoutUrl = escapeHtml(providerResponse.checkoutUrl);
     const passengerName = escapeHtml(`${prepared.passenger.firstName} ${prepared.passenger.lastName}`.trim());
+    const otherChargeLines = prepared.feeQuote.otherCharges
+      .map((charge) => `<br />${escapeHtml(charge.name)}: UGX ${charge.amount.toLocaleString()}`)
+      .join('');
+    const discountLine = prepared.feeQuote.discountAmount > 0
+      ? `<br />Discount: −UGX ${prepared.feeQuote.discountAmount.toLocaleString()}`
+      : '';
     const html = `
       <p>Hello ${passengerName},</p>
       <p>As requested, use the secure PesaPal link below to pay for your TransConnect booking${prepared.bookings.length === 1 ? '' : 's'}.</p>
       <ul>${bookingLines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>
-      <p>Tickets subtotal: UGX ${prepared.feeQuote.subtotal.toLocaleString()}<br />
+      <p>Ticket subtotal: UGX ${prepared.feeQuote.subtotal.toLocaleString()}${otherChargeLines}${discountLine}<br />
       Payment service fee: UGX ${prepared.feeQuote.feeAmount.toLocaleString()}<br />
       <strong>Total due: UGX ${prepared.feeQuote.totalAmount.toLocaleString()}</strong></p>
       <p><a href="${safeCheckoutUrl}">Continue to secure PesaPal payment</a></p>
@@ -234,13 +324,17 @@ export async function createSupportPaymentRequest(
       `Hello ${prepared.passenger.firstName},`,
       'As requested, use the secure PesaPal link below to pay for your TransConnect booking(s).',
       ...bookingLines,
-      `Tickets subtotal: UGX ${prepared.feeQuote.subtotal.toLocaleString()}`,
+      `Ticket subtotal: UGX ${prepared.feeQuote.subtotal.toLocaleString()}`,
+      ...prepared.feeQuote.otherCharges.map((charge) => `${charge.name}: UGX ${charge.amount.toLocaleString()}`),
+      ...(prepared.feeQuote.discountAmount > 0
+        ? [`Discount: -UGX ${prepared.feeQuote.discountAmount.toLocaleString()}`]
+        : []),
       `Payment service fee: UGX ${prepared.feeQuote.feeAmount.toLocaleString()}`,
       `Total due: UGX ${prepared.feeQuote.totalAmount.toLocaleString()}`,
       providerResponse.checkoutUrl,
     ].join('\n');
     const email = await EmailService.getInstance().sendEmail(
-      prepared.passenger.email,
+      prepared.recipientEmail,
       'Your TransConnect payment link',
       html,
       text,
@@ -250,8 +344,9 @@ export async function createSupportPaymentRequest(
       orderId: prepared.order.id,
       paymentId: prepared.payment.id,
       emailSent: email.success,
+      recipientEmail: prepared.recipientEmail,
       emailError: email.success ? undefined : email.error,
-      checkoutUrl: email.success ? undefined : providerResponse.checkoutUrl,
+      checkoutUrl: providerResponse.checkoutUrl,
       quote: prepared.feeQuote,
     };
   } catch (error) {
@@ -273,6 +368,12 @@ export async function createSupportPaymentRequest(
             type: prepared.previousOrder.type,
             paymentStatus: prepared.previousOrder.paymentStatus,
             totalAmount: prepared.previousOrder.totalAmount,
+            discountType: prepared.previousOrder.discountType,
+            discountValue: prepared.previousOrder.discountValue,
+            discountAmount: prepared.previousOrder.discountAmount,
+            discountReason: prepared.previousOrder.discountReason,
+            discountAppliedById: prepared.previousOrder.discountAppliedById,
+            discountAppliedAt: prepared.previousOrder.discountAppliedAt,
           },
         });
       } else {

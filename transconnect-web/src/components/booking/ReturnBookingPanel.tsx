@@ -42,7 +42,15 @@ type Props = {
   outboundSelectedSeats: string[];
   outboundServiceClasses: ReturnType<typeof resolveServiceClasses>;
   returnDate: string;
+  onReturnDateChange: (date: string) => void;
+  onContinueOneWay: () => void;
 };
+
+function shiftDate(date: string, days: number) {
+  const shifted = new Date(`${date}T12:00:00`);
+  shifted.setDate(shifted.getDate() + days);
+  return `${shifted.getFullYear()}-${String(shifted.getMonth() + 1).padStart(2, '0')}-${String(shifted.getDate()).padStart(2, '0')}`;
+}
 
 export default function ReturnBookingPanel({
   outboundRoute,
@@ -50,6 +58,8 @@ export default function ReturnBookingPanel({
   outboundSelectedSeats,
   outboundServiceClasses,
   returnDate,
+  onReturnDateChange,
+  onContinueOneWay,
 }: Props) {
   const router = useRouter();
   const { user, isAuthenticated } = useAuth();
@@ -59,8 +69,16 @@ export default function ReturnBookingPanel({
   const [selectedSeats, setSelectedSeats] = useState<string[]>([]);
   const [passengerNames, setPassengerNames] = useState<string[]>([]);
   const [loadingRoutes, setLoadingRoutes] = useState(false);
+  const [loadingNearbyDates, setLoadingNearbyDates] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [selectedReturnDate, setSelectedReturnDate] = useState(returnDate);
+  const [nearbyDateRoutes, setNearbyDateRoutes] = useState<Array<{ date: string; routes: RouteDetails[] }>>([]);
+  const [noServicesFound, setNoServicesFound] = useState(false);
+
+  useEffect(() => {
+    setSelectedReturnDate(returnDate);
+  }, [returnDate]);
 
   useEffect(() => {
     setPassengerNames((current) =>
@@ -72,7 +90,9 @@ export default function ReturnBookingPanel({
 
   const searchReturnRoutes = async () => {
     setError('');
-    if (outboundTravelDate >= returnDate) {
+    setNoServicesFound(false);
+    setNearbyDateRoutes([]);
+    if (outboundTravelDate >= selectedReturnDate) {
       setError('The return date must be after the outbound travel date. Update the outbound date to continue.');
       return;
     }
@@ -83,10 +103,10 @@ export default function ReturnBookingPanel({
       const availableRoutes = await fetchRoutes({
         origin: outboundRoute.destination,
         destination: outboundRoute.origin,
-        travelDate: returnDate,
+        travelDate: selectedReturnDate,
       });
       setRoutes(availableRoutes as RouteDetails[]);
-      if (availableRoutes.length === 0) setError('No return services are available for this date.');
+      setNoServicesFound(availableRoutes.length === 0);
     } catch (searchError) {
       console.error('Unable to search return routes:', searchError);
       setError('We could not load return services. Please try again.');
@@ -95,11 +115,58 @@ export default function ReturnBookingPanel({
     }
   };
 
-  const selectReturnRoute = async (id: string) => {
+  const searchNearbyDates = async () => {
     setError('');
-    setLoadingRoutes(true);
+    setLoadingNearbyDates(true);
+    setNearbyDateRoutes([]);
+    const today = new Date();
+    const todayValue = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const dates = [-2, -1, 1, 2]
+      .map((offset) => shiftDate(selectedReturnDate, offset))
+      .filter((date) => date > outboundTravelDate && date >= todayValue);
+
     try {
-      const details = await fetchRouteById(id, { travelDate: returnDate }) as RouteDetails;
+      const results = await Promise.all(dates.map(async (date) => ({
+        date,
+        routes: await fetchRoutes({
+          origin: outboundRoute.destination,
+          destination: outboundRoute.origin,
+          travelDate: date,
+        }) as RouteDetails[],
+      })));
+      const availableDates = results.filter((result) => result.routes.length > 0);
+      setNearbyDateRoutes(availableDates);
+      setNoServicesFound(availableDates.length === 0);
+    } catch (searchError) {
+      console.error('Unable to search nearby return dates:', searchError);
+      setError('We could not check nearby return dates. Please choose another date or try again.');
+    } finally {
+      setLoadingNearbyDates(false);
+    }
+  };
+
+  const handleReturnDateChange = (date: string) => {
+    setSelectedReturnDate(date);
+    setRoutes([]);
+    setNearbyDateRoutes([]);
+    setReturnRoute(null);
+    setBookedSeats([]);
+    setSelectedSeats([]);
+    setError('');
+    setNoServicesFound(false);
+    onReturnDateChange(date);
+  };
+
+  const selectReturnRoute = async (id: string, travelDate = selectedReturnDate) => {
+    setError('');
+    setNoServicesFound(false);
+    setNearbyDateRoutes([]);
+    setRoutes([]);
+    setLoadingRoutes(true);
+    setSelectedReturnDate(travelDate);
+    if (travelDate !== returnDate) onReturnDateChange(travelDate);
+    try {
+      const details = await fetchRouteById(id, { travelDate }) as RouteDetails;
       setReturnRoute(details);
       setBookedSeats(details.availability?.bookedSeatNumbers?.map(String) || []);
       setSelectedSeats([]);
@@ -128,7 +195,7 @@ export default function ReturnBookingPanel({
       setError('Please sign in before confirming your return booking.');
       return;
     }
-    if (outboundTravelDate >= returnDate) {
+    if (outboundTravelDate >= selectedReturnDate) {
       setError('The return date must be after the outbound travel date.');
       return;
     }
@@ -164,7 +231,7 @@ export default function ReturnBookingPanel({
           routeId: returnRoute.id,
           seatNumbers: selectedSeats,
           seatClassIds: getSeatClassIds(selectedSeats, returnServiceClasses),
-          travelDate: returnDate,
+          travelDate: selectedReturnDate,
           passengers,
         },
       }) as ReturnBookingOrder;
@@ -211,9 +278,24 @@ export default function ReturnBookingPanel({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-lg border border-teal-200 bg-teal-50 p-4 text-sm text-teal-900">
-        Return trip: {outboundRoute.destination} → {outboundRoute.origin} on{' '}
-        {new Date(`${returnDate}T00:00:00`).toLocaleDateString()}
+      <div className="flex flex-col gap-3 rounded-lg border border-teal-200 bg-teal-50 p-4 text-sm text-teal-900 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="font-bold">Return trip selected</p>
+          <p className="mt-1">
+            Outbound {new Date(`${outboundTravelDate}T00:00:00`).toLocaleDateString()} · Return {new Date(`${selectedReturnDate}T00:00:00`).toLocaleDateString()}
+          </p>
+        </div>
+        <label className="text-sm font-semibold">
+          Return date
+          <input
+            type="date"
+            aria-label="Change return date"
+            value={selectedReturnDate}
+            min={shiftDate(outboundTravelDate, 1)}
+            onChange={(event) => handleReturnDateChange(event.target.value)}
+            className="tc-input mt-1 !py-2"
+          />
+        </label>
       </div>
 
       {outboundSelectedSeats.length === 0 ? (
@@ -226,13 +308,28 @@ export default function ReturnBookingPanel({
             </StyledButton>
           )}
 
+          {noServicesFound && !loadingRoutes && (
+            <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <p className="font-semibold">No return services found for this date.</p>
+              <p>Your outbound seats are still selected. Try nearby dates or continue with a one-way booking.</p>
+              <div className="flex flex-wrap gap-2">
+                <StyledButton type="button" variant="outline" onClick={searchNearbyDates} disabled={loadingNearbyDates}>
+                  {loadingNearbyDates ? 'Checking nearby dates...' : 'Search nearby dates'}
+                </StyledButton>
+                <StyledButton type="button" variant="outline" onClick={onContinueOneWay}>
+                  Continue one way
+                </StyledButton>
+              </div>
+            </div>
+          )}
+
           {!returnRoute && routes.length > 0 && (
             <div className="space-y-3">
               {routes.map((candidate) => (
                 <button
                   type="button"
                   key={candidate.id}
-                  onClick={() => selectReturnRoute(candidate.id)}
+                  onClick={() => selectReturnRoute(candidate.id, selectedReturnDate)}
                   className="w-full rounded-lg border border-gray-200 p-3 text-left hover:border-teal-500"
                 >
                   <span className="block font-semibold">{candidate.departureTime || 'Departure time unavailable'}</span>
@@ -244,6 +341,31 @@ export default function ReturnBookingPanel({
             </div>
           )}
 
+          {!returnRoute && nearbyDateRoutes.length > 0 && (
+            <div className="space-y-4">
+              <h3 className="font-semibold">Services on nearby dates</h3>
+              {nearbyDateRoutes.map(({ date, routes: dateRoutes }) => (
+                <div key={date} className="space-y-2">
+                  <p className="text-sm font-medium text-gray-700">
+                    {new Date(`${date}T00:00:00`).toLocaleDateString()}
+                  </p>
+                  {dateRoutes.map((candidate) => (
+                    <button
+                      type="button"
+                      key={candidate.id}
+                      onClick={() => selectReturnRoute(candidate.id, date)}
+                      className="w-full rounded-lg border border-gray-200 p-3 text-left hover:border-teal-500"
+                    >
+                      <span className="block font-semibold">{candidate.departureTime || 'Departure time unavailable'}</span>
+                      <span className="text-sm text-gray-600">
+                        {candidate.origin} → {candidate.destination} · UGX {Number(candidate.price || 0).toLocaleString()}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
           {returnRoute && (
             <>
               <div className="flex items-center justify-between gap-3">

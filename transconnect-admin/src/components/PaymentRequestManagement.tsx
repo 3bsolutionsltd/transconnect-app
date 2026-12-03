@@ -24,6 +24,18 @@ export default function PaymentRequestManagement() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [fallbackLink, setFallbackLink] = useState('');
+  const [quote, setQuote] = useState<{
+    subtotal: number;
+    otherCharges: Array<{ id: string; name: string; amount: number }>;
+    discountAmount: number;
+    feeAmount: number;
+    totalAmount: number;
+  } | null>(null);
+  const [alternateEmail, setAlternateEmail] = useState('');
+  const [alternateEmailConfirmed, setAlternateEmailConfirmed] = useState(false);
+  const [discountType, setDiscountType] = useState<'NONE' | 'FIXED' | 'PERCENTAGE'>('NONE');
+  const [discountValue, setDiscountValue] = useState('');
+  const [discountReason, setDiscountReason] = useState('');
 
   const selectedPassengerId = useMemo(() =>
     bookings.find((booking) => selectedIds.includes(booking.id))?.passenger.id,
@@ -39,6 +51,12 @@ export default function PaymentRequestManagement() {
     setError('');
     setNotice('');
     setFallbackLink('');
+    setQuote(null);
+    setAlternateEmail('');
+    setAlternateEmailConfirmed(false);
+    setDiscountType('NONE');
+    setDiscountValue('');
+    setDiscountReason('');
     setSelectedIds([]);
     try {
       const response = await fetch(`${API_BASE_URL}/payments/support/eligible-bookings?search=${encodeURIComponent(search.trim())}`, {
@@ -86,10 +104,21 @@ export default function PaymentRequestManagement() {
 
   const sendPaymentRequest = async () => {
     if (!selectedIds.length) return;
+    if (alternateEmail.trim() && alternateEmail.trim().toLowerCase() !== selectedPassengerEmail?.toLowerCase() &&
+        !alternateEmailConfirmed) {
+      setError('Confirm that the passenger requested delivery to the alternate email.');
+      return;
+    }
+    if (discountType !== 'NONE' &&
+        (!Number.isFinite(Number(discountValue)) || Number(discountValue) <= 0 || !discountReason.trim())) {
+      setError('Enter a valid discount and the reason it was approved.');
+      return;
+    }
     setSending(true);
     setError('');
     setNotice('');
     setFallbackLink('');
+    setQuote(null);
     try {
       const response = await fetch(`${API_BASE_URL}/payments/support/request`, {
         method: 'POST',
@@ -97,14 +126,29 @@ export default function PaymentRequestManagement() {
           Authorization: `Bearer ${localStorage.getItem('admin_token')}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ bookingIds: selectedIds }),
+        body: JSON.stringify({
+          bookingIds: selectedIds,
+          ...(alternateEmail.trim() ? { recipientEmail: alternateEmail.trim() } : {}),
+          alternateEmailConfirmed,
+          ...(discountType !== 'NONE'
+            ? {
+                discount: {
+                  amountType: discountType,
+                  value: Number(discountValue),
+                  reason: discountReason.trim(),
+                },
+              }
+            : {}),
+        }),
       });
       const payload = await response.json();
+      setQuote(payload.quote || null);
       if (!response.ok) {
         if (payload.checkoutUrl) setFallbackLink(payload.checkoutUrl);
         throw new Error(payload.error || 'Unable to send payment request');
       }
-      setNotice(`PesaPal payment link emailed to ${bookings.find((booking) => selectedIds.includes(booking.id))?.passenger.email}.`);
+      setFallbackLink(payload.checkoutUrl || '');
+      setNotice(`PesaPal payment link emailed to ${payload.recipientEmail || selectedPassengerEmail}. You can copy it below to share another way.`);
       setBookings((current) => current.filter((booking) => !selectedIds.includes(booking.id)));
       setSelectedIds([]);
     } catch (requestError) {
@@ -117,6 +161,19 @@ export default function PaymentRequestManagement() {
   const selectedSubtotal = bookings
     .filter((booking) => selectedIds.includes(booking.id))
     .reduce((sum, booking) => sum + booking.totalAmount, 0);
+  const selectedPassengerEmail = bookings.find((booking) => selectedIds.includes(booking.id))?.passenger.email;
+
+  const copyPaymentLink = async () => {
+    if (!fallbackLink) return;
+    try {
+      await navigator.clipboard.writeText(fallbackLink);
+      setNotice('Payment link copied. You can paste it into WhatsApp or another channel.');
+      setError('');
+    } catch (copyError) {
+      console.error('Unable to copy the payment link:', copyError);
+      setError('The link could not be copied automatically. Use Open link to copy it from the checkout page.');
+    }
+  };
 
   return (
     <div className="max-w-5xl space-y-6">
@@ -147,6 +204,29 @@ export default function PaymentRequestManagement() {
         {fallbackLink && <a className="break-all font-semibold underline" href={fallbackLink} target="_blank" rel="noreferrer">Open PesaPal link manually</a>}
       </div>}
       {notice && <div role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">{notice}</div>}
+      {quote && (
+        <div className="max-w-2xl space-y-2 rounded-lg border border-gray-200 bg-white p-4 text-sm">
+          <div className="flex justify-between"><span>Ticket subtotal</span><strong>UGX {Math.round(quote.subtotal).toLocaleString()}</strong></div>
+          {quote.otherCharges.map((charge) => (
+            <div key={charge.id} className="flex justify-between"><span>{charge.name}</span><span>UGX {Math.round(charge.amount).toLocaleString()}</span></div>
+          ))}
+          {quote.discountAmount > 0 && (
+            <div className="flex justify-between text-green-700"><span>Discount</span><span>−UGX {Math.round(quote.discountAmount).toLocaleString()}</span></div>
+          )}
+          <div className="flex justify-between"><span>Payment service fee</span><span>UGX {Math.round(quote.feeAmount).toLocaleString()}</span></div>
+          <div className="flex justify-between border-t border-gray-200 pt-2 text-base"><strong>Total due</strong><strong>UGX {Math.round(quote.totalAmount).toLocaleString()}</strong></div>
+        </div>
+      )}
+      {fallbackLink && (
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => void copyPaymentLink()} className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white">
+            Copy payment link
+          </button>
+          <a className="rounded-lg border border-gray-300 px-4 py-2 font-semibold text-gray-700" href={fallbackLink} target="_blank" rel="noreferrer">
+            Open checkout link
+          </a>
+        </div>
+      )}
 
       {bookings.length > 0 && (
         <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
@@ -194,11 +274,78 @@ export default function PaymentRequestManagement() {
           <div className="flex flex-col gap-3 border-t border-gray-200 bg-gray-50 p-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-sm text-gray-700">
               Selected ticket subtotal: <strong>UGX {Math.round(selectedSubtotal).toLocaleString()}</strong>
-              <span className="block text-xs text-gray-500">Configured PesaPal fees are added to the emailed payment total.</span>
+              <span className="block text-xs text-gray-500">Configured booking charges, approved discount, and PesaPal fee are shown in the server-calculated total.</span>
             </p>
-            <button type="button" onClick={sendPaymentRequest} disabled={!selectedIds.length || sending} className="rounded-lg bg-[#00a878] px-4 py-2 font-semibold text-white disabled:opacity-50">
-              {sending ? 'Creating payment link…' : 'Email PesaPal payment link'}
-            </button>
+          </div>
+          <div className="grid gap-4 border-t border-gray-200 p-4 md:grid-cols-2">
+            <label className="text-sm font-medium text-gray-700">
+              Alternate email (optional)
+              <input
+                type="email"
+                value={alternateEmail}
+                onChange={(event) => {
+                  setAlternateEmail(event.target.value);
+                  setAlternateEmailConfirmed(false);
+                }}
+                placeholder={selectedPassengerEmail || 'Passenger email'}
+                className="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2"
+              />
+            </label>
+            <div className="space-y-2">
+              {alternateEmail.trim() && alternateEmail.trim().toLowerCase() !== selectedPassengerEmail?.toLowerCase() && (
+                <label className="flex items-start gap-2 text-sm text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={alternateEmailConfirmed}
+                    onChange={(event) => setAlternateEmailConfirmed(event.target.checked)}
+                    className="mt-1"
+                  />
+                  <span>The passenger asked us to send the payment link to this alternate address.</span>
+                </label>
+              )}
+            </div>
+            <label className="text-sm font-medium text-gray-700">
+              Discount
+              <select
+                value={discountType}
+                onChange={(event) => setDiscountType(event.target.value as typeof discountType)}
+                className="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2"
+              >
+                <option value="NONE">No discount</option>
+                <option value="FIXED">Fixed amount (UGX)</option>
+                <option value="PERCENTAGE">Percentage</option>
+              </select>
+            </label>
+            {discountType !== 'NONE' && (
+              <>
+                <label className="text-sm font-medium text-gray-700">
+                  {discountType === 'FIXED' ? 'Discount amount (UGX)' : 'Discount percentage'}
+                  <input
+                    type="number"
+                    min="0"
+                    max={discountType === 'PERCENTAGE' ? 100 : undefined}
+                    step={discountType === 'FIXED' ? 1 : 0.01}
+                    value={discountValue}
+                    onChange={(event) => setDiscountValue(event.target.value)}
+                    className="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2"
+                  />
+                </label>
+                <label className="text-sm font-medium text-gray-700 md:col-span-2">
+                  Discount reason (required)
+                  <input
+                    value={discountReason}
+                    maxLength={500}
+                    onChange={(event) => setDiscountReason(event.target.value)}
+                    className="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2"
+                  />
+                </label>
+              </>
+            )}
+            <div className="md:col-span-2">
+              <button type="button" onClick={sendPaymentRequest} disabled={!selectedIds.length || sending} className="rounded-lg bg-[#00a878] px-4 py-2 font-semibold text-white disabled:opacity-50">
+                {sending ? 'Creating payment link…' : 'Email PesaPal payment link'}
+              </button>
+            </div>
           </div>
         </div>
       )}

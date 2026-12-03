@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import BookingOtherChargeSettings from './BookingOtherChargeSettings';
 
 type PaymentFee = {
   method: string;
@@ -68,12 +69,13 @@ export default function PaymentFeeSettings() {
   if (loading) return <p className="text-gray-600">Loading payment fee settings…</p>;
 
   return (
+    <>
     <form onSubmit={save} className="max-w-4xl space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-gray-900">Payment fees</h1>
         <p className="mt-2 text-sm text-gray-600">
-          Fees are added to the passenger&apos;s payable total. Percentage fees use the ticket subtotal before fees;
-          all values are rounded to whole UGX. Disabled methods have no service fee.
+          Fees are added after booking charges and approved discounts. Percentage fees use the adjusted amount before
+          the payment fee; all values are rounded to whole UGX. Disabled methods have no service fee.
         </p>
       </div>
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
@@ -125,5 +127,7 @@ export default function PaymentFeeSettings() {
         {saving ? 'Saving…' : 'Save payment fees'}
       </button>
     </form>
+    <BookingOtherChargeSettings />
+    </>
   );
 }

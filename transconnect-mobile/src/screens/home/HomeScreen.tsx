@@ -9,6 +9,7 @@ import {
   Alert,
   Linking,
   ActivityIndicator,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -21,6 +22,16 @@ const UGANDA_CITIES = [
   'Fort Portal', 'Masaka', 'Kasese', 'Lira', 'Soroti', 'Arua',
   'Kabale', 'Hoima', 'Tororo', 'Kitgum', 'Moroto', 'Bushenyi'
 ];
+
+const webDateInputStyle: React.CSSProperties = {
+  width: '100%',
+  padding: '14px 16px',
+  border: '1px solid #D1D5DB',
+  borderRadius: 12,
+  backgroundColor: '#F9FAFB',
+  color: '#1F2937',
+  fontSize: 16,
+};
 
 export default function HomeScreen({ navigation }: any) {
   const [fromLocation, setFromLocation] = useState('');
@@ -96,6 +107,18 @@ export default function HomeScreen({ navigation }: any) {
       } else if (target === 'return') {
         setReturnDate(selectedDate);
       }
+    }
+  };
+
+  const handleWebDateChange = (target: 'departure' | 'return', value: string) => {
+    const [year, month, day] = value.split('-').map(Number);
+    if (!year || !month || !day) return;
+    const selectedDate = new Date(year, month - 1, day, 12);
+    if (target === 'departure') {
+      setDepartureDate(selectedDate);
+      if (returnDate <= selectedDate) setReturnDate(addDays(selectedDate, 1));
+    } else {
+      setReturnDate(selectedDate);
     }
   };
 
@@ -254,30 +277,56 @@ export default function HomeScreen({ navigation }: any) {
           </View>
 
           <View style={styles.row}>
-            <TouchableOpacity
-              style={[styles.inputGroup, styles.dateInput]}
-              onPress={() => setDatePickerTarget('departure')}
-            >
-              <Text style={styles.inputLabel}>Departure</Text>
-              <View style={styles.inputWithIcon}>
-                <Ionicons name="calendar-outline" size={20} color="#6B7280" />
-                <Text style={styles.dateText}>
-                  {format(departureDate, 'MMM dd, yyyy')}
-                </Text>
+            {Platform.OS === 'web' ? (
+              <View style={[styles.inputGroup, styles.dateInput]}>
+                <Text style={styles.inputLabel}>Departure</Text>
+                <input
+                  type="date"
+                  aria-label="Departure date"
+                  value={format(departureDate, 'yyyy-MM-dd')}
+                  min={format(new Date(), 'yyyy-MM-dd')}
+                  onChange={(event) => handleWebDateChange('departure', event.currentTarget.value)}
+                  style={webDateInputStyle}
+                />
               </View>
-            </TouchableOpacity>
-
-            {tripType === 'return' ? (
+            ) : (
               <TouchableOpacity
-                style={[styles.inputGroup, styles.dateInput, styles.returnDateInput]}
-                onPress={() => setDatePickerTarget('return')}
+                style={[styles.inputGroup, styles.dateInput]}
+                onPress={() => setDatePickerTarget('departure')}
               >
-                <Text style={styles.inputLabel}>Return</Text>
+                <Text style={styles.inputLabel}>Departure</Text>
                 <View style={styles.inputWithIcon}>
                   <Ionicons name="calendar-outline" size={20} color="#6B7280" />
-                  <Text style={styles.dateText}>{format(returnDate, 'MMM dd, yyyy')}</Text>
+                  <Text style={styles.dateText}>{format(departureDate, 'MMM dd, yyyy')}</Text>
                 </View>
               </TouchableOpacity>
+            )}
+
+            {tripType === 'return' ? (
+              Platform.OS === 'web' ? (
+                <View style={[styles.inputGroup, styles.dateInput, styles.returnDateInput]}>
+                  <Text style={styles.inputLabel}>Return</Text>
+                  <input
+                    type="date"
+                    aria-label="Return date"
+                    value={format(returnDate, 'yyyy-MM-dd')}
+                    min={format(addDays(departureDate, 1), 'yyyy-MM-dd')}
+                    onChange={(event) => handleWebDateChange('return', event.currentTarget.value)}
+                    style={webDateInputStyle}
+                  />
+                </View>
+              ) : (
+                <TouchableOpacity
+                  style={[styles.inputGroup, styles.dateInput, styles.returnDateInput]}
+                  onPress={() => setDatePickerTarget('return')}
+                >
+                  <Text style={styles.inputLabel}>Return</Text>
+                  <View style={styles.inputWithIcon}>
+                    <Ionicons name="calendar-outline" size={20} color="#6B7280" />
+                    <Text style={styles.dateText}>{format(returnDate, 'MMM dd, yyyy')}</Text>
+                  </View>
+                </TouchableOpacity>
+              )
             ) : (
               <View style={[styles.inputGroup, styles.passengerInput]}>
                 <Text style={styles.inputLabel}>Passengers</Text>
@@ -386,7 +435,7 @@ export default function HomeScreen({ navigation }: any) {
           </View>
         </View>
 
-        {datePickerTarget && (
+        {datePickerTarget && Platform.OS !== 'web' && (
           <DateTimePicker
             value={datePickerTarget === 'departure' ? departureDate : returnDate}
             mode="date"

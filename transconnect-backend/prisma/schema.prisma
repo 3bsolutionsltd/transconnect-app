@@ -108,14 +108,14 @@ model User {
 }
 
 model ExternalIdentity {
-  id           String   @id @default(cuid())
-  userId       String
-  issuer       String
-  subject      String
-  provider     String
-  emailAtLink  String?
-  linkedAt     DateTime @default(now())
-  lastSeenAt   DateTime?
+  id          String    @id @default(cuid())
+  userId      String
+  issuer      String
+  subject     String
+  provider    String
+  emailAtLink String?
+  linkedAt    DateTime  @default(now())
+  lastSeenAt  DateTime?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -180,23 +180,23 @@ model Operator {
   updatedAt      DateTime @updatedAt
 
   // Operator Portal Fields (NEW)
-  slug          String?  @unique // URL-friendly identifier (e.g., "swift-safaris")
+  slug          String? @unique // URL-friendly identifier (e.g., "swift-safaris")
   brandLogoUrl  String? // URL to operator's logo
   brandColor    String? // Hex color code (e.g., "#FF5733")
   heroImageUrl  String? // Hero background image for portal landing page
   tagline       String? // Short marketing tagline
-  description   String?  @db.Text // Detailed operator description
-  portalEnabled Boolean  @default(false) // Whether operator portal is active
+  description   String? @db.Text // Detailed operator description
+  portalEnabled Boolean @default(false) // Whether operator portal is active
 
   // Relations
-  user             User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  managingAgent    Agent?          @relation("ManagedOperators", fields: [agentId], references: [id])
-  buses            Bus[]
-  routes           Route[]
-  operatorUsers    OperatorUser[]
-  agentOperatorRel AgentOperator[]
-  fieldOperatorScopes FieldOperatorScope[]
-  bookingAssignments  BookingAssignment[]
+  user                 User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  managingAgent        Agent?               @relation("ManagedOperators", fields: [agentId], references: [id])
+  buses                Bus[]
+  routes               Route[]
+  operatorUsers        OperatorUser[]
+  agentOperatorRel     AgentOperator[]
+  fieldOperatorScopes  FieldOperatorScope[]
+  bookingAssignments   BookingAssignment[]
   bookingLedgerEntries BookingLedgerEntry[]
 
   @@map("operators")
@@ -240,17 +240,17 @@ model Route {
   updatedAt       DateTime @updatedAt
 
   // Relations
-  operator       Operator             @relation(fields: [operatorId], references: [id], onDelete: Cascade)
-  bus            Bus                  @relation(fields: [busId], references: [id], onDelete: Cascade)
-  bookings       Booking[]
-  stops          RouteStop[]
-  segments       RouteSegment[] // NEW: Segment-based pricing
-  serviceClasses RouteServiceClass[]
+  operator          Operator                @relation(fields: [operatorId], references: [id], onDelete: Cascade)
+  bus               Bus                     @relation(fields: [busId], references: [id], onDelete: Cascade)
+  bookings          Booking[]
+  stops             RouteStop[]
+  segments          RouteSegment[] // NEW: Segment-based pricing
+  serviceClasses    RouteServiceClass[]
   serviceClassSeats RouteServiceClassSeat[]
-  transfersFrom  BookingTransfer[]    @relation("TransferFromRoute")
-  transfersTo    BookingTransfer[]    @relation("TransferToRoute")
-  seatHistoryOld BookingSeatHistory[] @relation("HistoryOldRoute")
-  seatHistoryNew BookingSeatHistory[] @relation("HistoryNewRoute")
+  transfersFrom     BookingTransfer[]       @relation("TransferFromRoute")
+  transfersTo       BookingTransfer[]       @relation("TransferToRoute")
+  seatHistoryOld    BookingSeatHistory[]    @relation("HistoryOldRoute")
+  seatHistoryNew    BookingSeatHistory[]    @relation("HistoryNewRoute")
 
   @@map("routes")
 }
@@ -263,7 +263,7 @@ model RouteServiceClass {
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
-  route    Route                    @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  route    Route                   @relation(fields: [routeId], references: [id], onDelete: Cascade)
   seats    RouteServiceClassSeat[]
   bookings Booking[]
 
@@ -350,15 +350,21 @@ model RouteStop {
 }
 
 model BookingOrder {
-  id            String            @id @default(cuid())
-  userId        String            @map("user_id")
-  type          BookingOrderType  @default(RETURN)
-  paymentStatus PaymentStatus     @default(PENDING) @map("payment_status")
-  totalAmount   Float             @map("total_amount")
-  createdAt     DateTime          @default(now()) @map("created_at")
-  updatedAt     DateTime          @updatedAt @map("updated_at")
+  id                  String                 @id @default(cuid())
+  userId              String                 @map("user_id")
+  type                BookingOrderType       @default(RETURN)
+  paymentStatus       PaymentStatus          @default(PENDING) @map("payment_status")
+  totalAmount         Float                  @map("total_amount")
+  discountType        BookingAdjustmentType? @map("discount_type")
+  discountValue       Float?                 @map("discount_value")
+  discountAmount      Float                  @default(0) @map("discount_amount")
+  discountReason      String?                @map("discount_reason")
+  discountAppliedById String?                @map("discount_applied_by_id")
+  discountAppliedAt   DateTime?              @map("discount_applied_at")
+  createdAt           DateTime               @default(now()) @map("created_at")
+  updatedAt           DateTime               @updatedAt @map("updated_at")
 
-  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   bookings Booking[]
   payment  Payment?
 
@@ -367,37 +373,37 @@ model BookingOrder {
 }
 
 model Booking {
-  id            String        @id @default(cuid())
-  userId        String
-  routeId       String
-  bookingOrderId String?      @map("booking_order_id")
-  legType       BookingLegType? @map("leg_type")
-  seatNumber    String
-  travelDate    DateTime
-  status        BookingStatus @default(PENDING)
-  qrCode        String
-  totalAmount   Float
-  passengerFirstName String?  @map("passenger_first_name")
-  passengerLastName  String?  @map("passenger_last_name")
-  serviceClassId   String? @map("service_class_id")
-  serviceClassName String? @map("service_class_name")
-  serviceClassFare Float?  @map("service_class_fare")
-  boardingStop  String? // Origin or intermediate stop name
-  alightingStop String? // Destination or intermediate stop name  
-  actualPrice   Float? // Price based on distance between stops
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  id                 String          @id @default(cuid())
+  userId             String
+  routeId            String
+  bookingOrderId     String?         @map("booking_order_id")
+  legType            BookingLegType? @map("leg_type")
+  seatNumber         String
+  travelDate         DateTime
+  status             BookingStatus   @default(PENDING)
+  qrCode             String
+  totalAmount        Float
+  passengerFirstName String?         @map("passenger_first_name")
+  passengerLastName  String?         @map("passenger_last_name")
+  serviceClassId     String?         @map("service_class_id")
+  serviceClassName   String?         @map("service_class_name")
+  serviceClassFare   Float?          @map("service_class_fare")
+  boardingStop       String? // Origin or intermediate stop name
+  alightingStop      String? // Destination or intermediate stop name
+  actualPrice        Float? // Price based on distance between stops
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
 
   // Relations
-  user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
-  route        Route                @relation(fields: [routeId], references: [id], onDelete: Cascade)
-  bookingOrder BookingOrder?        @relation(fields: [bookingOrderId], references: [id], onDelete: Cascade)
-  serviceClass RouteServiceClass?   @relation(fields: [serviceClassId], references: [id], onDelete: SetNull)
-  payment      Payment?
-  verification Verification?
-  transfers    BookingTransfer[]    @relation("OriginalBooking")
-  seatHistory  BookingSeatHistory[]
-  assignments  BookingAssignment[]
+  user          User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  route         Route                @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  bookingOrder  BookingOrder?        @relation(fields: [bookingOrderId], references: [id], onDelete: Cascade)
+  serviceClass  RouteServiceClass?   @relation(fields: [serviceClassId], references: [id], onDelete: SetNull)
+  payment       Payment?
+  verification  Verification?
+  transfers     BookingTransfer[]    @relation("OriginalBooking")
+  seatHistory   BookingSeatHistory[]
+  assignments   BookingAssignment[]
   ledgerEntries BookingLedgerEntry[]
 
   @@map("bookings")
@@ -447,24 +453,24 @@ model BookingLedgerEntry {
 }
 
 model Payment {
-  id            String        @id @default(cuid())
-  bookingId     String        @unique
-  bookingOrderId String?      @unique @map("booking_order_id")
-  userId        String
-  amount        Float
-  method        PaymentMethod
-  status        PaymentStatus @default(PENDING)
-  transactionId String?       @unique
-  reference     String?       @unique
-  metadata      Json? // Store additional payment data
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  id             String        @id @default(cuid())
+  bookingId      String        @unique
+  bookingOrderId String?       @unique @map("booking_order_id")
+  userId         String
+  amount         Float
+  method         PaymentMethod
+  status         PaymentStatus @default(PENDING)
+  transactionId  String?       @unique
+  reference      String?       @unique
+  metadata       Json? // Store additional payment data
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
   // Relations
-  booking     Booking      @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  booking      Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   bookingOrder BookingOrder? @relation(fields: [bookingOrderId], references: [id], onDelete: SetNull)
-  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  webhookLogs WebhookLog[]
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  webhookLogs  WebhookLog[]
 
   @@map("payments")
 }
@@ -482,6 +488,24 @@ model PaymentFeeConfig {
   @@map("payment_fee_configs")
 }
 
+enum BookingAdjustmentType {
+  FIXED
+  PERCENTAGE
+}
+
+model BookingOtherChargeConfig {
+  id          String                @id @default(cuid())
+  name        String
+  amountType  BookingAdjustmentType @map("amount_type")
+  value       Float
+  enabled     Boolean               @default(true)
+  updatedById String?               @map("updated_by_id")
+  createdAt   DateTime              @default(now()) @map("created_at")
+  updatedAt   DateTime              @updatedAt @map("updated_at")
+
+  @@map("booking_other_charge_configs")
+}
+
 // NEW: Booking transfer requests (Week 4 - Booking Transfer System)
 model BookingTransfer {
   id        String @id @default(cuid())
@@ -497,9 +521,9 @@ model BookingTransfer {
   toSeatNumber   String? // Requested/assigned seat (null until approved)
 
   // Pricing adjustments
-  originalAmount  Float // Original booking amount
-  newAmount       Float // New booking amount (if route/date changes)
-  priceDifference Float // Difference (positive = customer pays more, negative = refund)
+  originalAmount     Float // Original booking amount
+  newAmount          Float // New booking amount (if route/date changes)
+  priceDifference    Float // Difference (positive = customer pays more, negative = refund)
   toServiceClassId   String? @map("to_service_class_id")
   toServiceClassName String? @map("to_service_class_name")
   toServiceClassFare Float?  @map("to_service_class_fare")
@@ -837,17 +861,17 @@ model Agent {
   updatedAt     DateTime    @updatedAt
 
   // Relations
-  referredBy          Agent?           @relation("AgentReferrals", fields: [referredById], references: [id])
-  referrals           Agent[]          @relation("AgentReferrals")
+  referredBy          Agent?              @relation("AgentReferrals", fields: [referredById], references: [id])
+  referrals           Agent[]             @relation("AgentReferrals")
   profile             AgentProfile?
   wallet              AgentWallet?
   kycVerification     KYCVerification?
-  commissions         Commission[]     @relation("AgentCommissions")
-  referralCommissions Commission[]     @relation("FromAgentCommissions")
+  commissions         Commission[]        @relation("AgentCommissions")
+  referralCommissions Commission[]        @relation("FromAgentCommissions")
   withdrawals         Withdrawal[]
-  directReferrals     Referral[]       @relation("AgentDirectReferrals")
-  indirectReferrals   Referral[]       @relation("ReferredAgentReferrals")
-  managedOperators    Operator[]       @relation("ManagedOperators")
+  directReferrals     Referral[]          @relation("AgentDirectReferrals")
+  indirectReferrals   Referral[]          @relation("ReferredAgentReferrals")
+  managedOperators    Operator[]          @relation("ManagedOperators")
   agentOperatorRels   AgentOperator[]
   bookingAssignments  BookingAssignment[]
 

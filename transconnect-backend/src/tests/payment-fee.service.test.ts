@@ -1,5 +1,5 @@
-import { PaymentMethod } from '@prisma/client';
-import { calculatePaymentFeeQuote } from '../services/payment-fee.service';
+import { BookingAdjustmentType, PaymentMethod } from '@prisma/client';
+import { calculateDiscountAmount, calculatePaymentFeeQuote } from '../services/payment-fee.service';
 
 describe('calculatePaymentFeeQuote', () => {
   it('adds percentage and fixed fees to the pre-fee subtotal', () => {
@@ -10,6 +10,10 @@ describe('calculatePaymentFeeQuote', () => {
     })).toEqual({
       method: PaymentMethod.PESAPAL,
       subtotal: 25000,
+      otherCharges: [],
+      otherChargeAmount: 0,
+      discountAmount: 0,
+      feeBaseAmount: 25000,
       percentageFee: 3.5,
       fixedFee: 1000,
       feeAmount: 1875,
@@ -34,5 +38,41 @@ describe('calculatePaymentFeeQuote', () => {
   it('rejects invalid subtotals', () => {
     expect(() => calculatePaymentFeeQuote(PaymentMethod.CASH, -1, null)).toThrow('non-negative');
     expect(() => calculatePaymentFeeQuote(PaymentMethod.CASH, Number.NaN, null)).toThrow('non-negative');
+  });
+
+  it('calculates independent global charges, fare-only discounts, then the payment fee', () => {
+    const quote = calculatePaymentFeeQuote(
+      PaymentMethod.PESAPAL,
+      25000,
+      { enabled: true, percentageFee: 3.5, fixedFee: 1000 },
+      [
+        { id: 'fixed', name: 'Booking charge', amountType: BookingAdjustmentType.FIXED, value: 1000, enabled: true },
+        { id: 'percentage', name: 'Service charge', amountType: BookingAdjustmentType.PERCENTAGE, value: 2, enabled: true },
+      ],
+      { amount: 2500 },
+    );
+
+    expect(quote).toEqual({
+      method: PaymentMethod.PESAPAL,
+      subtotal: 25000,
+      otherCharges: [
+        { id: 'fixed', name: 'Booking charge', amount: 1000 },
+        { id: 'percentage', name: 'Service charge', amount: 500 },
+      ],
+      otherChargeAmount: 1500,
+      discountAmount: 2500,
+      feeBaseAmount: 24000,
+      percentageFee: 3.5,
+      fixedFee: 1000,
+      feeAmount: 1840,
+      totalAmount: 25840,
+    });
+  });
+
+  it('calculates fixed and percentage discounts and rejects excessive discounts', () => {
+    expect(calculateDiscountAmount(25000, BookingAdjustmentType.FIXED, 5000)).toBe(5000);
+    expect(calculateDiscountAmount(25000, BookingAdjustmentType.PERCENTAGE, 10)).toBe(2500);
+    expect(() => calculateDiscountAmount(25000, BookingAdjustmentType.FIXED, 25001)).toThrow('cannot exceed');
+    expect(() => calculateDiscountAmount(25000, BookingAdjustmentType.PERCENTAGE, 101)).toThrow('valid');
   });
 });

@@ -155,6 +155,9 @@ function PaymentContent() {
               bookingOrderId: response.bookingOrderId || bookingData.bookingOrderId,
               ...(response.bookings ? { groupedBookings: response.bookings } : {}),
               ticketSubtotal: feeQuote.subtotal,
+              otherCharges: feeQuote.otherCharges,
+              otherChargeAmount: feeQuote.otherChargeAmount,
+              discountAmount: feeQuote.discountAmount,
               feeAmount: feeQuote.feeAmount,
               totalAmount: feeQuote.totalAmount,
               paymentStatus: 'PENDING',
@@ -182,6 +185,9 @@ function PaymentContent() {
               ...bookingData,
               bookingOrderId: response.bookingOrderId || bookingData.bookingOrderId,
               ticketSubtotal: response.feeQuote?.subtotal ?? feeQuote.subtotal,
+              otherCharges: response.feeQuote?.otherCharges ?? feeQuote.otherCharges,
+              otherChargeAmount: response.feeQuote?.otherChargeAmount ?? feeQuote.otherChargeAmount,
+              discountAmount: response.feeQuote?.discountAmount ?? feeQuote.discountAmount,
               feeAmount: response.feeQuote?.feeAmount ?? feeQuote.feeAmount,
               totalAmount: response.feeQuote?.totalAmount ?? feeQuote.totalAmount,
               ...(response.bookings ? { groupedBookings: response.bookings } : {}),
@@ -312,6 +318,18 @@ function PaymentContent() {
                 <span className="text-gray-600">Ticket subtotal:</span>
                 <span>UGX {(feeQuote?.subtotal ?? bookingData.totalAmount)?.toLocaleString()}</span>
               </div>
+              {feeQuote?.otherCharges?.map((charge: { id: string; name: string; amount: number }) => (
+                <div key={charge.id} className="flex justify-between">
+                  <span className="text-gray-600">{charge.name}:</span>
+                  <span>UGX {charge.amount.toLocaleString()}</span>
+                </div>
+              ))}
+              {Number(feeQuote?.discountAmount) > 0 && (
+                <div className="flex justify-between text-green-700">
+                  <span>Discount:</span>
+                  <span>−UGX {Number(feeQuote.discountAmount).toLocaleString()}</span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-gray-600">Payment service fee:</span>
                 <span>{quoteLoading ? 'Calculating…' : `UGX ${(feeQuote?.feeAmount ?? 0).toLocaleString()}`}</span>
@@ -475,7 +493,7 @@ function PaymentContent() {
                   Processing Payment...
                 </span>
               ) : (
-                `Pay UGX ${bookingData.totalAmount?.toLocaleString()}`
+                `Pay UGX ${Number(feeQuote?.totalAmount ?? bookingData.totalAmount).toLocaleString()}`
               )}
             </Button>
           </>

@@ -41,6 +41,12 @@ function formatPrice(price: unknown): string {
     : 'Price unavailable';
 }
 
+function dateOffset(dateValue: string, days: number): string {
+  const date = dateValue ? new Date(`${dateValue}T12:00:00`) : new Date();
+  date.setDate(date.getDate() + days);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
 function getTicketClassFares(route: any): Array<{ name: string; fare: number }> {
   const segmentFare = Number(route?.price);
   const baseRouteFare = Number(route?.baseRouteFare ?? route?.price);
@@ -301,7 +307,20 @@ function SearchContent() {
             </div>
             <div className="relative md:col-span-2">
               <Clock className="h-4 w-4 text-[#8ca4c4] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input type="date" aria-label="Outbound date" value={date} min={new Date().toISOString().split('T')[0]} onChange={(e) => setDate(e.target.value)} className="tc-input !py-3 !pl-9" />
+              <input
+                type="date"
+                aria-label="Outbound date"
+                value={date}
+                min={dateOffset('', 0)}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  setDate(nextDate);
+                  if (tripType === 'RETURN' && returnDate <= nextDate) {
+                    setReturnDate(dateOffset(nextDate, 1));
+                  }
+                }}
+                className="tc-input !py-3 !pl-9"
+              />
             </div>
             <div className="relative md:col-span-2">
               <Users className="h-4 w-4 text-[#8ca4c4] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -319,7 +338,16 @@ function SearchContent() {
                 One way
               </label>
               <label className="flex items-center gap-2">
-                <input type="radio" name="tripType" value="RETURN" checked={tripType === 'RETURN'} onChange={() => setTripType('RETURN')} />
+                <input
+                  type="radio"
+                  name="tripType"
+                  value="RETURN"
+                  checked={tripType === 'RETURN'}
+                  onChange={() => {
+                    setTripType('RETURN');
+                    if (!returnDate || returnDate <= date) setReturnDate(dateOffset(date, 1));
+                  }}
+                />
                 Return
               </label>
               {tripType === 'RETURN' && (
@@ -327,7 +355,7 @@ function SearchContent() {
                   type="date"
                   aria-label="Return date"
                   value={returnDate}
-                  min={date || new Date().toISOString().split('T')[0]}
+                  min={dateOffset(date || dateOffset('', 0), 1)}
                   onChange={(e) => setReturnDate(e.target.value)}
                   className="tc-input !py-2"
                 />
@@ -337,6 +365,15 @@ function SearchContent() {
               <Search className="h-4 w-4" />
             </StyledButton>
           </form>
+          {tripType === 'RETURN' && (
+            <div role="status" className="mt-3 rounded-lg border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-950">
+              <strong>Round trip selected</strong>
+              <span className="ml-2">
+                Outbound: {date ? new Date(`${date}T00:00:00`).toLocaleDateString() : 'choose a date'} · Return: {returnDate ? new Date(`${returnDate}T00:00:00`).toLocaleDateString() : 'choose a date'}
+              </span>
+              <p className="mt-1">Both dates will be shown on the route and used when selecting your return service.</p>
+            </div>
+          )}
           {searchError && <p role="alert" className="mt-2 text-sm text-red-700">{searchError}</p>}
         </Container>
       </Section>

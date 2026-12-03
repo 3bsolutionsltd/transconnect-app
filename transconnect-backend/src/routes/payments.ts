@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { authenticateToken, requirePermission } from '../middleware/auth';
 import { body, validationResult } from 'express-validator';
-import { PaymentMethod, PaymentStatus, Booking, Prisma } from '@prisma/client';
+import { BookingAdjustmentType, PaymentMethod, PaymentStatus, Booking, Prisma } from '@prisma/client';
 import { 
   PaymentGatewayFactory, 
   PaymentError, 
@@ -95,13 +95,39 @@ router.post('/support/request', [
   requirePermission('payments.create_request'),
   body('bookingIds').isArray({ min: 1, max: 20 }),
   body('bookingIds.*').isString(),
+  body('recipientEmail').optional({ checkFalsy: true }).isEmail().normalizeEmail(),
+  body('alternateEmailConfirmed').optional().isBoolean(),
+  body('discount').optional().custom((discount) =>
+    Boolean(
+      discount &&
+      typeof discount === 'object' &&
+      Object.values(BookingAdjustmentType).includes(discount.amountType) &&
+      typeof discount.value === 'number' &&
+      Number.isFinite(discount.value) &&
+      discount.value >= 0 &&
+      (discount.amountType !== BookingAdjustmentType.PERCENTAGE || discount.value <= 100) &&
+      typeof discount.reason === 'string' &&
+      discount.reason.trim().length >= 3 &&
+      discount.reason.trim().length <= 500
+    )
+  ).withMessage('Discount needs a valid type, value, and reason'),
 ], async (req: Request, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
 
   try {
     const actor = (req as any).user as { id: string; role: string };
-    const result = await createSupportPaymentRequest(req.body.bookingIds, actor);
+    const result = await createSupportPaymentRequest(req.body.bookingIds, actor, {
+      recipientEmail: req.body.recipientEmail,
+      alternateEmailConfirmed: req.body.alternateEmailConfirmed === true,
+      discount: req.body.discount
+        ? {
+            amountType: req.body.discount.amountType as BookingAdjustmentType,
+            value: Number(req.body.discount.value),
+            reason: req.body.discount.reason,
+          }
+        : undefined,
+    });
     if (!result.emailSent) {
       return res.status(502).json({
         error: 'PesaPal payment was created, but the passenger email could not be sent.',
@@ -115,6 +141,8 @@ router.post('/support/request', [
       orderId: result.orderId,
       paymentId: result.paymentId,
       emailSent: true,
+      recipientEmail: result.recipientEmail,
+      checkoutUrl: result.checkoutUrl,
       quote: result.quote,
     });
   } catch (error) {
@@ -203,11 +231,13 @@ router.post('/quote', [
 
     const userId = (req as any).user.id as string;
     let subtotal = 0;
+    let discountAmount = 0;
     if (bookingOrderId) {
       const order = await prisma.bookingOrder.findUnique({ where: { id: bookingOrderId } });
       if (!order) return res.status(404).json({ error: 'Booking order not found' });
       if (order.userId !== userId) return res.status(403).json({ error: 'Not authorized for this booking order' });
       subtotal = order.totalAmount;
+      discountAmount = order.discountAmount;
     } else if (Array.isArray(bookingIds)) {
       const uniqueIds = Array.from(new Set(bookingIds));
       if (uniqueIds.length !== bookingIds.length) {
@@ -238,6 +268,7 @@ router.post('/quote', [
           return res.status(400).json({ error: 'Include every booking in the order' });
         }
         subtotal = order.totalAmount;
+        discountAmount = order.discountAmount;
       } else {
         subtotal = bookings.reduce((sum, item) => sum + item.totalAmount, 0);
       }
@@ -250,12 +281,15 @@ router.post('/quote', [
         const order = await prisma.bookingOrder.findUnique({ where: { id: booking.bookingOrderId } });
         if (!order || order.userId !== userId) return res.status(403).json({ error: 'Not authorized for this booking order' });
         subtotal = order.totalAmount;
+        discountAmount = order.discountAmount;
       } else {
         subtotal = booking.totalAmount;
       }
     }
 
-    return res.json(await getPaymentFeeQuote(method as PaymentMethod, subtotal));
+    return res.json(await getPaymentFeeQuote(method as PaymentMethod, subtotal, {
+      amount: discountAmount,
+    }));
   } catch (error) {
     console.error('Error calculating payment quote:', error);
     return res.status(500).json({ error: 'Failed to calculate payment total' });
@@ -518,7 +552,9 @@ router.post('/initiate', [
     // Use the requested total if it's a valid multiple of the per-booking amount
     // (covers multi-seat bookings where each seat is a separate booking record)
     const subtotalAmount = order ? order.totalAmount : booking.totalAmount;
-    const feeQuote = await getPaymentFeeQuote(method as PaymentMethod, subtotalAmount);
+    const feeQuote = await getPaymentFeeQuote(method as PaymentMethod, subtotalAmount, {
+      amount: order?.discountAmount || 0,
+    });
     const chargeAmount = feeQuote.totalAmount;
 
     // Remove any previously failed payment so we can create a fresh one
