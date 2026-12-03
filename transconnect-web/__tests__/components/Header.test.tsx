@@ -39,6 +39,7 @@ const renderWithAuth = (user: any = null, loading: boolean = false) => {
     user,
     loading,
     isAuthenticated: !!user,
+    accountLinkingRequired: false,
     login: jest.fn(),
     register: jest.fn(),
     logout: jest.fn()
@@ -186,6 +187,7 @@ describe('Header Component', () => {
         user: mockUser,
         loading: false,
         isAuthenticated: true,
+        accountLinkingRequired: false,
         login: jest.fn(),
         register: jest.fn(),
         logout: mockLogout
@@ -211,6 +213,7 @@ describe('Header Component', () => {
         user: mockUser,
         loading: false,
         isAuthenticated: true,
+        accountLinkingRequired: false,
         login: jest.fn(),
         register: jest.fn(),
         logout: mockLogout

@@ -10,12 +10,13 @@ const mockAuthApi = authApi as jest.Mocked<typeof authApi>;
 
 // Test component to access auth context
 const TestComponent = () => {
-  const { user, isAuthenticated, login, register, logout, loading } = useAuth();
+  const { user, isAuthenticated, login, register, logout, loading, accountLinkingRequired } = useAuth();
   
   return (
     <div>
       <div data-testid="loading">{loading.toString()}</div>
       <div data-testid="authenticated">{isAuthenticated.toString()}</div>
+      <div data-testid="account-linking-required">{accountLinkingRequired.toString()}</div>
       <div data-testid="user">{user ? JSON.stringify(user) : 'null'}</div>
       <button data-testid="login-btn" onClick={() => login('test@example.com', 'password')}>
         Login
@@ -113,6 +114,52 @@ describe('AuthContext', () => {
     expect(screen.getByTestId('authenticated')).toHaveTextContent('true');
     expect(screen.getByTestId('user')).toHaveTextContent(JSON.stringify(mockUser));
     expect(mockAuthApi.authApi.getSession).toHaveBeenCalled();
+  });
+
+  it('should identify Auth0 sessions that require explicit account linking', async () => {
+    mockAuthApi.loadAuth0AccessToken.mockResolvedValue('auth0-api-token');
+    mockAuthApi.authApi.getToken.mockReturnValue(null);
+    mockAuthApi.authApi.getSession.mockRejectedValue({
+      isAxiosError: true,
+      response: {
+        status: 403,
+        data: { code: 'ACCOUNT_LINKING_REQUIRED' },
+      },
+    });
+
+    renderWithAuth(<TestComponent />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('loading')).toHaveTextContent('false');
+    });
+
+    expect(screen.getByTestId('authenticated')).toHaveTextContent('false');
+    expect(screen.getByTestId('account-linking-required')).toHaveTextContent('true');
+    expect(screen.getByTestId('user')).toHaveTextContent('null');
+  });
+
+  it('prefers a valid existing TransConnect session over an unlinked Auth0 session', async () => {
+    mockAuthApi.loadAuth0AccessToken.mockResolvedValue('auth0-api-token');
+    mockAuthApi.authApi.getToken.mockReturnValue('existing-app-token');
+    mockAuthApi.authApi.getSession
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: {
+          status: 403,
+          data: { code: 'ACCOUNT_LINKING_REQUIRED' },
+        },
+      })
+      .mockResolvedValueOnce({ user: mockUser });
+
+    renderWithAuth(<TestComponent />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('loading')).toHaveTextContent('false');
+    });
+
+    expect(screen.getByTestId('authenticated')).toHaveTextContent('true');
+    expect(screen.getByTestId('account-linking-required')).toHaveTextContent('false');
+    expect(screen.getByTestId('user')).toHaveTextContent(JSON.stringify(mockUser));
   });
 
   it('should handle login successfully', async () => {

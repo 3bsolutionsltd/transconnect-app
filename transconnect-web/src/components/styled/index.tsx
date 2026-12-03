@@ -159,6 +159,25 @@ export function Badge({ variant = 'primary', icon, className, children, ...props
   );
 }
 
+interface StatusNoticeProps extends React.HTMLAttributes<HTMLDivElement> {
+  variant?: 'info' | 'warning' | 'error';
+}
+
+export function StatusNotice({ variant = 'info', className, ...props }: StatusNoticeProps) {
+  const variants = {
+    info: 'border-blue-200 bg-blue-50 text-blue-900',
+    warning: 'border-yellow-300 bg-yellow-50 text-yellow-950',
+    error: 'border-red-200 bg-red-50 text-red-900',
+  };
+
+  return (
+    <div
+      className={cn('rounded-xl border p-3 text-sm', variants[variant], className)}
+      {...props}
+    />
+  );
+}
+
 // ==================== Form Elements ====================
 interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   label?: string;

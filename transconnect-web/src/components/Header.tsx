@@ -21,9 +21,52 @@ import { useEffect, useState } from 'react';
 import NotificationCenter from '@/components/notifications/NotificationCenter';
 import TransConnectLogo from '@/components/branding/TransConnectLogo';
 import PlayStoreCTA from '@/components/PlayStoreCTA';
+import { StatusNotice } from '@/components/styled';
+
+function AccountLinkingNotice({
+  mobile,
+  onSignOut,
+  onNavigate,
+}: {
+  mobile?: boolean;
+  onSignOut: () => void;
+  onNavigate?: () => void;
+}) {
+  return (
+    <StatusNotice
+      variant="warning"
+      role="group"
+      aria-label="TransConnect account linking required"
+      className={mobile ? 'space-y-2' : 'flex max-w-[520px] items-center gap-3'}
+    >
+      <div>
+        <div role="status" aria-live="polite">
+          <p className="font-semibold">Google is signed in, but TransConnect is not.</p>
+          <p className="mt-1">This account must be linked before you can access TransConnect.</p>
+        </div>
+      </div>
+      <div className={mobile ? 'flex flex-wrap gap-3' : 'flex shrink-0 gap-3'}>
+        <Link
+          href="/login"
+          onClick={onNavigate}
+          className="font-semibold underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+        >
+          Sign in with existing account
+        </Link>
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="font-semibold underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+        >
+          Sign out of Google
+        </button>
+      </div>
+    </StatusNotice>
+  );
+}
 
 export default function Header() {
-  const { user, isAuthenticated, loading, logout } = useAuth();
+  const { user, isAuthenticated, loading, accountLinkingRequired, logout } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const pathname = usePathname();
@@ -75,7 +118,7 @@ export default function Header() {
   return (
     <header className="bg-[#0d1b2a] border-b border-[#1a3a5c] sticky top-0 z-50 shadow-sm">
       <div className="max-w-7xl mx-auto px-4 sm:px-6">
-        <div className="flex justify-between items-center h-14 sm:h-16">
+        <div className="flex justify-between items-center min-h-14 sm:min-h-16 py-2">
           {/* Logo */}
           <Link href="/" aria-label="TransConnect home" className="flex items-center touch-manipulation">
             <TransConnectLogo
@@ -159,6 +202,8 @@ export default function Header() {
                   )}
                 </div>
               </div>
+            ) : accountLinkingRequired ? (
+              <AccountLinkingNotice onSignOut={logout} />
             ) : (
               <div className="flex items-center space-x-3">
                 <Link href="/login">
@@ -190,6 +235,11 @@ export default function Header() {
               <Menu className="h-6 w-6 text-slate-100" />
             )}
           </button>
+          {accountLinkingRequired && (
+            <p className="lg:hidden max-w-36 px-2 text-right text-xs font-semibold text-yellow-200" role="status">
+              Google signed in; account linking required
+            </p>
+          )}
         </div>
 
         {/* Mobile Navigation */}
@@ -291,6 +341,11 @@ export default function Header() {
                       Sign Out
                     </button>
                   </div>
+                ) : accountLinkingRequired ? (
+                  <AccountLinkingNotice mobile onSignOut={() => {
+                    logout();
+                    setMobileMenuOpen(false);
+                  }} onNavigate={() => setMobileMenuOpen(false)} />
                 ) : (
                   <div className="space-y-2">
                     <Link 

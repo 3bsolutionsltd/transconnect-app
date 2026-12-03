@@ -28,6 +28,7 @@ interface AuthContextType {
   user: User | null;
   loading: boolean;
   profileSetupRequired: boolean;
+  accountLinkingRequired: boolean;
   profileIdentity: ProfileIdentity | null;
   login: (email: string, password: string) => Promise<AuthResult>;
   register: (userData: RegisterData) => Promise<AuthResult>;
@@ -42,17 +43,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [profileSetupRequired, setProfileSetupRequired] = useState(false);
+  const [accountLinkingRequired, setAccountLinkingRequired] = useState(false);
   const [profileIdentity, setProfileIdentity] = useState<ProfileIdentity | null>(null);
 
   useEffect(() => {
     let active = true;
     const initializeAuth = async () => {
+      let auth0AccountLinkingRequired = false;
       try {
         try {
           const accessToken = await loadAuth0AccessToken();
           if (accessToken) {
             const session = await authApi.getSession();
-            if (active) setUser(session.user);
+            if (active) {
+              setUser(session.user);
+              setAccountLinkingRequired(false);
+            }
             return;
           }
         } catch (error: unknown) {
@@ -72,6 +78,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
             return;
           }
+          auth0AccountLinkingRequired = response?.data?.code === 'ACCOUNT_LINKING_REQUIRED';
           if (response?.status !== 401 && response?.status !== 403) {
             console.error('Unable to initialize the Auth0 session:', error);
           }
@@ -80,14 +87,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (authApi.getToken()) {
           const session = await authApi.getSession();
-          if (active) setUser(session.user);
+          if (active) {
+            setUser(session.user);
+            setAccountLinkingRequired(false);
+          }
         } else if (active) {
           setUser(null);
+          setAccountLinkingRequired(auth0AccountLinkingRequired);
         }
       } catch (error) {
         console.error('Unable to initialize the TransConnect session:', error);
         authApi.logout();
-        if (active) setUser(null);
+        if (active) {
+          setUser(null);
+          setAccountLinkingRequired(auth0AccountLinkingRequired);
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -102,12 +116,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = async (email: string, password: string): Promise<AuthResult> => {
     const result = await authApi.login(email, password);
     setUser(result.user);
+    setAccountLinkingRequired(false);
     return result;
   };
 
   const register = async (userData: RegisterData): Promise<AuthResult> => {
     const result = await authApi.register(userData);
     setUser(result.user);
+    setAccountLinkingRequired(false);
     return result;
   };
 
@@ -115,13 +131,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const result = await authApi.completeAuth0Profile(profile);
     setUser(result.user);
     setProfileSetupRequired(false);
+    setAccountLinkingRequired(false);
     setProfileIdentity(null);
   };
 
   const logout = () => {
     authApi.logout();
+    clearAuth0AccessToken();
     setUser(null);
     setProfileSetupRequired(false);
+    setAccountLinkingRequired(false);
     setProfileIdentity(null);
     if (typeof window !== 'undefined') {
       window.location.assign('/auth/logout');
@@ -132,6 +151,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     user,
     loading,
     profileSetupRequired,
+    accountLinkingRequired,
     profileIdentity,
     login,
     register,

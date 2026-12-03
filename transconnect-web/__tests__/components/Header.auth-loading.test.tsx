@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import Header from '../../src/components/Header';
 import { useAuth } from '../../src/contexts/AuthContext';
 
@@ -18,17 +18,18 @@ jest.mock('../../src/components/branding/TransConnectLogo', () => () => null);
 
 const mockUseAuth = useAuth as jest.MockedFunction<typeof useAuth>;
 
-const mockAuthState = (loading: boolean) => {
+const mockAuthState = (loading: boolean, accountLinkingRequired = false, logout = jest.fn()) => {
   mockUseAuth.mockReturnValue({
     user: null,
     loading,
     isAuthenticated: false,
+    accountLinkingRequired,
     profileSetupRequired: false,
     profileIdentity: null,
     login: jest.fn(),
     register: jest.fn(),
     completeProfile: jest.fn(),
-    logout: jest.fn(),
+    logout,
   });
 };
 
@@ -49,5 +50,27 @@ describe('Header authentication loading state', () => {
 
     expect(screen.getByText('Sign In')).toBeInTheDocument();
     expect(screen.getByText('Sign Up')).toBeInTheDocument();
+  });
+
+  it('explains that Google is signed in but the TransConnect account needs linking', () => {
+    mockAuthState(false, true);
+
+    render(<Header />);
+
+    expect(screen.getByText('Google is signed in, but TransConnect is not.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Sign in with existing account' })).toHaveAttribute('href', '/login');
+    expect(screen.queryByText('Sign In')).not.toBeInTheDocument();
+    expect(screen.queryByText('Sign Up')).not.toBeInTheDocument();
+  });
+
+  it('allows the user to end the Google session from the linking notice', () => {
+    const logout = jest.fn();
+    mockAuthState(false, true, logout);
+
+    render(<Header />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out of Google' }));
+
+    expect(logout).toHaveBeenCalled();
   });
 });
