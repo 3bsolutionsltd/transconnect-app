@@ -185,6 +185,9 @@ export default function BookingForm({
         // Use the summary data for payment page (includes totalAmount and route info)
         const bookingForPayment = {
           id: bookingId,
+          ...(result.bookings?.length > 1
+            ? { bookingIds: result.bookings.map((booking: any) => booking.id) }
+            : {}),
           totalAmount: result.summary?.totalAmount || calculateTotal(),
           route: {
             origin: boardingStop || routeOrigin || 'Origin',

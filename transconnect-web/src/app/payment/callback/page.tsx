@@ -4,11 +4,20 @@ export const dynamic = 'force-dynamic';
 import { useEffect, useState, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { paymentApi } from '@/lib/api';
 
 type Status = 'loading' | 'completed' | 'pending' | 'failed' | 'error';
 
 interface PaymentStatusResponse {
   status: string;
+  bookings?: Array<{
+    id: string;
+    legType?: string;
+    seatNumber?: string;
+    travelDate?: string;
+    qrCode?: string;
+    route?: { origin: string; destination: string; departureTime: string };
+  }>;
   booking?: {
     id: string;
     seatNumber?: string;
@@ -39,16 +48,7 @@ function PaymentCallbackContent() {
 
     const poll = async () => {
       try {
-        const apiBase = process.env.NEXT_PUBLIC_API_URL || '/api';
-        const res = await fetch(`${apiBase}/payments/${encodeURIComponent(lookupId)}/status`, {
-          headers: { Authorization: `Bearer ${localStorage.getItem('token') ?? ''}` },
-        });
-
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-
-        const json: PaymentStatusResponse = await res.json();
+        const json: PaymentStatusResponse = await paymentApi.status(lookupId);
         setData(json);
 
         if (json.status === 'COMPLETED') {
@@ -71,7 +71,7 @@ function PaymentCallbackContent() {
     };
 
     poll();
-  }, [ref]);
+  }, [lookupId]);
 
   useEffect(() => {
     if (status !== 'completed' || !returnTo) return;
@@ -113,6 +113,24 @@ function PaymentCallbackContent() {
               {data.booking.seatNumber && (
                 <p className="text-sm text-gray-600 mt-1">Seat: {data.booking.seatNumber}</p>
               )}
+            </div>
+          )}
+
+          {data.bookings && data.bookings.length > 1 && (
+            <div className="space-y-4 text-left mb-6">
+              {data.bookings.map((booking) => (
+                <div key={booking.id} className="rounded-xl border border-gray-200 p-4">
+                  <p className="font-semibold">
+                    {booking.legType === 'RETURN' ? 'Return trip' : 'Outbound trip'} · {booking.route?.origin} → {booking.route?.destination}
+                  </p>
+                  <p className="text-sm text-gray-600">
+                    {booking.travelDate ? new Date(booking.travelDate).toLocaleDateString() : ''} · Seat {booking.seatNumber}
+                  </p>
+                  {booking.qrCode && (
+                    <img src={booking.qrCode} alt="Ticket QR code" className="mx-auto mt-3 w-40 h-40 border rounded-lg" />
+                  )}
+                </div>
+              ))}
             </div>
           )}
 

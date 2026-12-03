@@ -80,9 +80,12 @@ function SearchContent() {
   const [origin, setOrigin] = useState(searchParams.get('origin') || '');
   const [destination, setDestination] = useState(searchParams.get('destination') || '');
   const [date, setDate] = useState(searchParams.get('date') || '');
+  const [tripType, setTripType] = useState(searchParams.get('returnDate') ? 'RETURN' : 'ONE_WAY');
+  const [returnDate, setReturnDate] = useState(searchParams.get('returnDate') || '');
   const [passengers, setPassengers] = useState(Number(searchParams.get('passengers') || 1));
   const [routes, setRoutes] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [searchError, setSearchError] = useState('');
   const searchRequestRef = useRef(0);
 
   const [maxPrice, setMaxPrice] = useState<number | null>(null);
@@ -164,6 +167,11 @@ function SearchContent() {
 
   async function handleSearch(e?: React.FormEvent) {
     if (e) e.preventDefault();
+    setSearchError('');
+    if (tripType === 'RETURN' && (!date || !returnDate || returnDate <= date)) {
+      setSearchError('Choose a return date after your outbound date.');
+      return;
+    }
     const requestId = ++searchRequestRef.current;
     setLoading(true);
     try {
@@ -196,6 +204,7 @@ function SearchContent() {
       if (requestId !== searchRequestRef.current) return;
 
       setRoutes([]);
+      setSearchError('We could not load routes. Please try again.');
       setMinPrice(0);
       setPriceCeiling(80000);
       setMaxPrice(null);
@@ -282,17 +291,17 @@ function SearchContent() {
       <Section variant="gray" className="py-3 border-b border-[#dfe8f5]">
         <Container>
           <form onSubmit={handleSearch} className="grid grid-cols-1 md:grid-cols-12 gap-3">
-            <div className="relative md:col-span-3">
+            <div className="relative md:col-span-2">
               <MapPin className="h-4 w-4 text-[#8ca4c4] absolute left-3 top-1/2 -translate-y-1/2" />
               <input value={origin} onChange={(e) => setOrigin(e.target.value)} className="tc-input !py-3 !pl-9" />
             </div>
-            <div className="relative md:col-span-3">
+            <div className="relative md:col-span-2">
               <MapPin className="h-4 w-4 text-[#8ca4c4] absolute left-3 top-1/2 -translate-y-1/2" />
               <input value={destination} onChange={(e) => setDestination(e.target.value)} className="tc-input !py-3 !pl-9" />
             </div>
-            <div className="relative md:col-span-3">
+            <div className="relative md:col-span-2">
               <Clock className="h-4 w-4 text-[#8ca4c4] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="tc-input !py-3 !pl-9" />
+              <input type="date" aria-label="Outbound date" value={date} min={new Date().toISOString().split('T')[0]} onChange={(e) => setDate(e.target.value)} className="tc-input !py-3 !pl-9" />
             </div>
             <div className="relative md:col-span-2">
               <Users className="h-4 w-4 text-[#8ca4c4] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -304,10 +313,31 @@ function SearchContent() {
                 </div>
               </div>
             </div>
+            <div className="md:col-span-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-gray-700">
+              <label className="flex items-center gap-2">
+                <input type="radio" name="tripType" value="ONE_WAY" checked={tripType === 'ONE_WAY'} onChange={() => setTripType('ONE_WAY')} />
+                One way
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="radio" name="tripType" value="RETURN" checked={tripType === 'RETURN'} onChange={() => setTripType('RETURN')} />
+                Return
+              </label>
+              {tripType === 'RETURN' && (
+                <input
+                  type="date"
+                  aria-label="Return date"
+                  value={returnDate}
+                  min={date || new Date().toISOString().split('T')[0]}
+                  onChange={(e) => setReturnDate(e.target.value)}
+                  className="tc-input !py-2"
+                />
+              )}
+            </div>
             <StyledButton type="submit" variant="primary" className="md:col-span-1 !py-3 !px-3 w-full">
               <Search className="h-4 w-4" />
             </StyledButton>
           </form>
+          {searchError && <p role="alert" className="mt-2 text-sm text-red-700">{searchError}</p>}
         </Container>
       </Section>
 
@@ -488,7 +518,14 @@ function SearchContent() {
                         <p className="text-xs text-[#8ca4c4] mt-2">{availableSeats !== undefined ? `${availableSeats} seats available` : 'Availability unavailable'}</p>
                       </div>
 
-                      <Link href={`/route/${route.id}`} className="self-start xl:self-center">
+                      <Link
+                        href={`/route/${route.id}?${new URLSearchParams({
+                          travelDate: date,
+                          passengers: String(passengers),
+                          ...(tripType === 'RETURN' ? { returnDate } : {}),
+                        }).toString()}`}
+                        className="self-start xl:self-center"
+                      >
                         <StyledButton variant="primary" className="!px-5 !py-2.5 !rounded-xl !shadow-md">View Details</StyledButton>
                       </Link>
                     </div>

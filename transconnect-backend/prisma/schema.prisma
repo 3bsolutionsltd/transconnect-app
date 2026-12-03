@@ -30,6 +30,8 @@ enum BookingStatus {
 
 enum BookingOrderType {
   RETURN
+  MULTI_SEAT
+  SUPPORT_PAYMENT
 }
 
 enum BookingLegType {
@@ -465,6 +467,19 @@ model Payment {
   webhookLogs WebhookLog[]
 
   @@map("payments")
+}
+
+model PaymentFeeConfig {
+  id            String        @id @default(cuid())
+  method        PaymentMethod @unique
+  percentageFee Float         @default(0) @map("percentage_fee")
+  fixedFee      Float         @default(0) @map("fixed_fee")
+  enabled       Boolean       @default(false)
+  updatedById   String?       @map("updated_by_id")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  @@map("payment_fee_configs")
 }
 
 // NEW: Booking transfer requests (Week 4 - Booking Transfer System)

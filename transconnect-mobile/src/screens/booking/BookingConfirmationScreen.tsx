@@ -16,7 +16,7 @@ import QRCode from 'react-native-qrcode-svg';
 import { notificationService } from '../../services/notificationService';
 
 export default function BookingConfirmationScreen({ route, navigation }: any) {
-  const { booking, bookings: responseBookings, bookingOrder, route: routeData, searchParams, paymentRef, isCashPayment, isPaymentPending } = route.params;
+  const { booking, bookings: responseBookings, bookingOrder, route: routeData, searchParams, paymentRef, isCashPayment, isPaymentPending, feeQuote, paymentAmount } = route.params;
   const ticketBookings = responseBookings?.length ? responseBookings : [booking];
   const hasGroupedOrder = Boolean(bookingOrder && ticketBookings.length > 1);
   const legGroups = ['OUTBOUND', 'RETURN']
@@ -126,8 +126,19 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
         {hasGroupedOrder ? (
           <View>
             <View style={styles.detailsCard}>
-              <Text style={styles.detailsTitle}>Return booking total</Text>
-              <Text style={styles.detailValue}>UGX {Number(bookingOrder.totalAmount || 0).toLocaleString()}</Text>
+              <Text style={styles.detailsTitle}>{bookingOrder.type === 'MULTI_SEAT' ? 'Booking total' : 'Return booking total'}</Text>
+              <Text style={styles.detailLabel}>Ticket subtotal</Text>
+              <Text style={styles.detailValue}>UGX {Number(feeQuote?.subtotal ?? bookingOrder.totalAmount ?? 0).toLocaleString()}</Text>
+              {Number(feeQuote?.feeAmount) > 0 && (
+                <>
+                  <Text style={styles.detailLabel}>Payment service fee</Text>
+                  <Text style={styles.detailValue}>UGX {Number(feeQuote.feeAmount).toLocaleString()}</Text>
+                </>
+              )}
+              <Text style={styles.detailLabel}>Total due</Text>
+              <Text style={styles.detailValue}>
+                UGX {Number(paymentAmount ?? feeQuote?.totalAmount ?? bookingOrder.totalAmount ?? 0).toLocaleString()}
+              </Text>
               <Text style={styles.qrSubtitle}>Each passenger has a separate ticket QR code below.</Text>
             </View>
             {legGroups.map((leg) => {
@@ -214,6 +225,26 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
               <Text style={styles.detailLabel}>Route</Text>
               <Text style={styles.detailValue}>
                 {searchParams.from} → {searchParams.to}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.detailRow}>
+            <View style={styles.detailIcon}>
+              <Ionicons name="card" size={20} color="#3B82F6" />
+            </View>
+            <View style={styles.detailContent}>
+              <Text style={styles.detailLabel}>Ticket subtotal</Text>
+              <Text style={styles.detailValue}>
+                UGX {Number(feeQuote?.subtotal ?? booking?.totalAmount ?? 0).toLocaleString()}
+              </Text>
+              {Number(feeQuote?.feeAmount) > 0 && (
+                <Text style={styles.detailLabel}>
+                  Service fee UGX {Number(feeQuote.feeAmount).toLocaleString()}
+                </Text>
+              )}
+              <Text style={styles.detailValue}>
+                Total due UGX {Number(paymentAmount ?? feeQuote?.totalAmount ?? booking?.totalAmount ?? 0).toLocaleString()}
               </Text>
             </View>
           </View>

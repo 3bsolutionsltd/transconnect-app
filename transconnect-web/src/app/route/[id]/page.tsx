@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { fetchRouteById } from '../../../lib/api';
 import SeatMap from '../../../components/booking/SeatMap';
 import BookingForm from '../../../components/booking/BookingForm';
+import ReturnBookingPanel from '../../../components/booking/ReturnBookingPanel';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, MapPin, Clock, Route, Bus, Calendar, CheckCircle } from 'lucide-react';
 import Link from 'next/link';
@@ -15,11 +16,14 @@ export default function RoutePage({ params }: { params: { id: string } }) {
   const [route, setRoute] = useState<any>(null);
   const [bookedSeats, setBookedSeats] = useState<string[]>([]);
   const [selectedSeats, setSelectedSeats] = useState<string[]>([]);
-  const [travelDate, setTravelDate] = useState(new Date().toISOString().split('T')[0]);
+  const searchParams = useSearchParams();
+  const [travelDate, setTravelDate] = useState(
+    searchParams.get('travelDate') || searchParams.get('date') || new Date().toISOString().split('T')[0]
+  );
   const [loading, setLoading] = useState(false);
   const router = useRouter();
-  const searchParams = useSearchParams();
   const operatorSlug = searchParams.get('operatorSlug');
+  const returnDate = searchParams.get('returnDate');
   const returnTo = operatorSlug ? `/operator/${encodeURIComponent(operatorSlug)}` : undefined;
   const serviceClasses = route
     ? resolveServiceClasses(route.serviceClasses, route)
@@ -117,7 +121,9 @@ export default function RoutePage({ params }: { params: { id: string } }) {
                 <span className="text-gray-400">→</span>
                 <span>{route.destination}</span>
               </Heading>
-              <p className="text-gray-600 mt-2">Select your seat and complete your booking</p>
+              <p className="text-gray-600 mt-2">
+                {returnDate ? 'Choose outbound seats, then select your return service and seats.' : 'Select your seat and complete your booking'}
+              </p>
             </div>
             <div className="text-right">
               <div className="text-3xl font-bold text-teal-600">UGX {route.price?.toLocaleString()}</div>
@@ -244,19 +250,34 @@ export default function RoutePage({ params }: { params: { id: string } }) {
 
           <div className="xl:sticky xl:top-24">
             <StyledCard variant="elevated">
-              <Heading as="h2" className="text-gray-900 mb-6">Complete Your Booking</Heading>
-              <BookingForm
-                routeId={route.id}
-                price={route.price}
-                selectedSeats={selectedSeats}
-                serviceClasses={serviceClasses}
-                defaultTravelDate={travelDate}
-                onSuccess={() => router.push('/profile')}
-                returnTo={returnTo}
-                routeOrigin={route.origin}
-                routeDestination={route.destination}
-                routeDepartureTime={route.departureTime}
-              />
+              {returnDate ? (
+                <>
+                  <Heading as="h2" className="text-gray-900 mb-6">Choose Your Return Trip</Heading>
+                  <ReturnBookingPanel
+                    outboundRoute={route}
+                    outboundTravelDate={travelDate}
+                    outboundSelectedSeats={selectedSeats}
+                    outboundServiceClasses={serviceClasses}
+                    returnDate={returnDate}
+                  />
+                </>
+              ) : (
+                <>
+                  <Heading as="h2" className="text-gray-900 mb-6">Complete Your Booking</Heading>
+                  <BookingForm
+                    routeId={route.id}
+                    price={route.price}
+                    selectedSeats={selectedSeats}
+                    serviceClasses={serviceClasses}
+                    defaultTravelDate={travelDate}
+                    onSuccess={() => router.push('/profile')}
+                    returnTo={returnTo}
+                    routeOrigin={route.origin}
+                    routeDestination={route.destination}
+                    routeDepartureTime={route.departureTime}
+                  />
+                </>
+              )}
             </StyledCard>
           </div>
         </div>

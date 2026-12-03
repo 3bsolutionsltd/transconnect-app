@@ -23,6 +23,10 @@ function PaymentContent() {
   const [paymentStatus, setPaymentStatus] = useState<'pending' | 'processing' | 'registered' | 'success' | 'failed'>('pending');
   const [paymentId, setPaymentId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const [feeQuote, setFeeQuote] = useState<any>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState('');
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
 
   useEffect(() => {
     // Don't redirect while still loading auth state
@@ -65,6 +69,32 @@ function PaymentContent() {
     }
   }, [searchParams, router, user, loading]);
 
+  useEffect(() => {
+    if (!bookingData) return;
+    let active = true;
+    const identifiers = bookingData.bookingOrderId
+      ? { bookingOrderId: bookingData.bookingOrderId }
+      : Array.isArray(bookingData.bookingIds) && bookingData.bookingIds.length > 1
+        ? { bookingIds: bookingData.bookingIds }
+        : { bookingId: bookingData.id };
+    setQuoteLoading(true);
+    setQuoteError('');
+    paymentApi.quote({ ...identifiers, method: selectedMethod })
+      .then((quote) => {
+        if (active) setFeeQuote(quote);
+      })
+      .catch((error: any) => {
+        if (!active) return;
+        console.error('Unable to calculate payment fees:', error);
+        setFeeQuote(null);
+        setQuoteError(error.response?.data?.error || 'Unable to calculate the payment total. Please try again.');
+      })
+      .finally(() => {
+        if (active) setQuoteLoading(false);
+      });
+    return () => { active = false; };
+  }, [bookingData, selectedMethod, quoteAttempt]);
+
   const paymentMethods = [
     { id: 'PESAPAL', name: 'PesaPal (MTN MoMo / Airtel / Card)', icon: CreditCard, color: 'text-purple-600', description: 'Pay via PesaPal — supports MTN Mobile Money, Airtel Money, Visa & Mastercard' },
     { id: 'CASH', name: 'Cash Payment (Over the Counter)', icon: Banknote, color: 'text-green-600', description: 'Pay at operator office or at boarding' },
@@ -73,6 +103,11 @@ function PaymentContent() {
   const handlePayment = async () => {
     if (!user) {
       setErrorMessage('Please sign in to complete payment');
+      setPaymentStatus('failed');
+      return;
+    }
+    if (quoteLoading || !feeQuote) {
+      setErrorMessage(quoteError || 'Wait for the payment total to finish loading.');
       setPaymentStatus('failed');
       return;
     }
@@ -88,11 +123,13 @@ function PaymentContent() {
     try {
       // Always initiate through backend so payment method/status is persisted.
       const paymentRequest = {
-        bookingId: bookingData.id as string,
+        ...(bookingData.bookingOrderId
+          ? { bookingOrderId: bookingData.bookingOrderId }
+          : Array.isArray(bookingData.bookingIds) && bookingData.bookingIds.length > 1
+            ? { bookingIds: bookingData.bookingIds }
+            : { bookingId: bookingData.id as string }),
         method: selectedMethod,
         ...(phoneNumber ? { phoneNumber } : {}),
-        // Pass total for multi-seat bookings (backend uses it instead of single-booking amount)
-        ...(bookingData.totalAmount ? { totalAmount: bookingData.totalAmount } : {}),
         ...(returnTo ? { returnTo } : {})
       };
 
@@ -115,6 +152,11 @@ function PaymentContent() {
           setTimeout(() => {
             const successData = encodeURIComponent(JSON.stringify({
               ...bookingData,
+              bookingOrderId: response.bookingOrderId || bookingData.bookingOrderId,
+              ...(response.bookings ? { groupedBookings: response.bookings } : {}),
+              ticketSubtotal: feeQuote.subtotal,
+              feeAmount: feeQuote.feeAmount,
+              totalAmount: feeQuote.totalAmount,
               paymentStatus: 'PENDING',
               paymentMethod: 'CASH',
               paymentId: response.paymentId,
@@ -131,13 +173,18 @@ function PaymentContent() {
           
           // Show payment success notification
           const paymentMethodName = paymentMethods.find(m => m.id === selectedMethod)?.name || selectedMethod;
-          notificationService.onPaymentSuccess(bookingData.totalAmount, paymentMethodName);
+          notificationService.onPaymentSuccess(feeQuote.totalAmount, paymentMethodName);
           notificationService.onQrTicketReady(bookingData.id);
           
           // Wait a moment to show success, then redirect
           setTimeout(() => {
             const successData = encodeURIComponent(JSON.stringify({
               ...bookingData,
+              bookingOrderId: response.bookingOrderId || bookingData.bookingOrderId,
+              ticketSubtotal: response.feeQuote?.subtotal ?? feeQuote.subtotal,
+              feeAmount: response.feeQuote?.feeAmount ?? feeQuote.feeAmount,
+              totalAmount: response.feeQuote?.totalAmount ?? feeQuote.totalAmount,
+              ...(response.bookings ? { groupedBookings: response.bookings } : {}),
               paymentStatus: 'COMPLETED',
               paymentMethod: selectedMethod,
               paymentId: response.paymentId,
@@ -241,6 +288,14 @@ function PaymentContent() {
                 <span className="text-gray-600">Route:</span>
                 <span className="font-medium">{bookingData.route?.origin} → {bookingData.route?.destination}</span>
               </div>
+              {bookingData.groupedBookings?.map((booking: any) => (
+                <div key={booking.id} className="flex justify-between text-sm">
+                  <span className="text-gray-600">{booking.legType === 'RETURN' ? 'Return' : 'Outbound'} trip:</span>
+                  <span className="font-medium">
+                    {booking.route?.origin} → {booking.route?.destination} · Seat {booking.seatNumber}
+                  </span>
+                </div>
+              ))}
               <div className="flex justify-between">
                 <span className="text-gray-600">Date:</span>
                 <span className="font-medium">{new Date(bookingData.travelDate).toLocaleDateString()}</span>
@@ -253,10 +308,28 @@ function PaymentContent() {
                 <span className="text-gray-600">Passenger:</span>
                 <span className="font-medium">{user?.firstName} {user?.lastName}</span>
               </div>
-              <div className="border-t pt-3 flex justify-between text-lg font-semibold">
-                <span>Total Amount:</span>
-                <span className="text-green-600">UGX {bookingData.totalAmount?.toLocaleString()}</span>
+              <div className="border-t pt-3 flex justify-between">
+                <span className="text-gray-600">Ticket subtotal:</span>
+                <span>UGX {(feeQuote?.subtotal ?? bookingData.totalAmount)?.toLocaleString()}</span>
               </div>
+              <div className="flex justify-between">
+                <span className="text-gray-600">Payment service fee:</span>
+                <span>{quoteLoading ? 'Calculating…' : `UGX ${(feeQuote?.feeAmount ?? 0).toLocaleString()}`}</span>
+              </div>
+              <div className="flex justify-between text-lg font-semibold">
+                <span>Total due:</span>
+                <span className="text-green-600">
+                  {quoteLoading ? 'Calculating…' : `UGX ${(feeQuote?.totalAmount ?? bookingData.totalAmount)?.toLocaleString()}`}
+                </span>
+              </div>
+              {quoteError && (
+                <div className="flex items-center justify-between gap-3">
+                  <p role="alert" className="text-sm text-red-700">{quoteError}</p>
+                  <Button variant="outline" size="sm" onClick={() => setQuoteAttempt((attempt) => attempt + 1)}>
+                    Retry
+                  </Button>
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -349,7 +422,7 @@ function PaymentContent() {
                     </div>
                     <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
                       <p className="text-sm text-blue-800">
-                        <strong>Note:</strong> Your booking is confirmed. Payment will be completed at the operator office or when you board the bus.
+                        <strong>Note:</strong> Your reservation stays pending until the operator records your cash payment.
                       </p>
                     </div>
                   </div>
@@ -393,7 +466,7 @@ function PaymentContent() {
             {/* Payment Button */}
             <Button
               onClick={handlePayment}
-              disabled={processing}
+              disabled={processing || quoteLoading || !feeQuote}
               className="w-full btn-primary text-lg py-3"
             >
               {processing ? (

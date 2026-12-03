@@ -6,6 +6,7 @@ interface User {
   firstName: string;
   lastName: string;
   role: 'ADMIN' | 'OPERATOR' | 'PASSENGER' | 'MASTER_FIELD_OPERATOR' | 'OPERATOR_FIELD_OPERATOR';
+  permissions?: string[];
 }
 
 interface AuthContextType {

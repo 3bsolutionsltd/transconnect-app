@@ -154,6 +154,12 @@ function BookingSuccessContent() {
                 <div className="text-sm text-gray-600">Route</div>
                 <div className="font-semibold">{booking.route?.origin} → {booking.route?.destination}</div>
               </div>
+              {booking.groupedBookings?.map((leg: any) => (
+                <div key={leg.id}>
+                  <div className="text-sm text-gray-600">{leg.legType === 'RETURN' ? 'Return route' : 'Outbound route'}</div>
+                  <div className="font-semibold">{leg.route?.origin} → {leg.route?.destination} · Seat {leg.seatNumber}</div>
+                </div>
+              ))}
               <div>
                 <div className="text-sm text-gray-600">Travel Date</div>
                 <div className="font-semibold">{new Date(booking.travelDate).toLocaleDateString()}</div>
@@ -171,9 +177,23 @@ function BookingSuccessContent() {
                 <div className="font-semibold">{user?.firstName} {user?.lastName}</div>
               </div>
               <div>
-                <div className="text-sm text-gray-600">Total Amount</div>
-                <div className="font-semibold text-[#00C28F]">UGX {booking.totalAmount?.toLocaleString()}</div>
+                <div className="text-sm text-gray-600">{booking.ticketSubtotal !== undefined ? 'Ticket subtotal' : 'Total Amount'}</div>
+                <div className="font-semibold text-[#00C28F]">
+                  UGX {(booking.ticketSubtotal ?? booking.totalAmount)?.toLocaleString()}
+                </div>
               </div>
+              {Number(booking.feeAmount) > 0 && (
+                <div>
+                  <div className="text-sm text-gray-600">Payment service fee</div>
+                  <div className="font-semibold">UGX {booking.feeAmount.toLocaleString()}</div>
+                </div>
+              )}
+              {booking.ticketSubtotal !== undefined && (
+                <div>
+                  <div className="text-sm text-gray-600">Total due</div>
+                  <div className="font-semibold text-[#00C28F]">UGX {booking.totalAmount?.toLocaleString()}</div>
+                </div>
+              )}
             </div>
           </div>
         </StyledCard>
@@ -183,6 +203,25 @@ function BookingSuccessContent() {
           <h2 className="tc-heading-4 text-gray-900">
             {isPaymentConfirmed ? 'Your Digital Ticket' : 'Ticket Available After Payment'}
           </h2>
+          {booking.groupedBookings?.length > 0 ? (
+            <div className="mt-4 space-y-4">
+              {booking.groupedBookings.map((leg: any) => (
+                <div key={leg.id} className="rounded-lg border border-gray-200 p-4">
+                  <p className="font-semibold">
+                    {leg.legType === 'RETURN' ? 'Return trip' : 'Outbound trip'} · {leg.route?.origin} → {leg.route?.destination}
+                  </p>
+                  <p className="text-sm text-gray-600">
+                    {new Date(leg.travelDate).toLocaleDateString()} · Seat {leg.seatNumber}
+                  </p>
+                  {isPaymentConfirmed && leg.qrCode ? (
+                    <img src={leg.qrCode} alt={`${leg.legType || 'Trip'} ticket QR code`} className="w-48 h-48 mx-auto mt-3" />
+                  ) : (
+                    <p className="mt-3 text-sm text-gray-600">Ticket available after payment confirmation.</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
           <div className="text-center mt-4">
             <div className="bg-white p-6 rounded-lg inline-block border-2 border-gray-200">
               {isPaymentConfirmed && booking.qrCode ? (
@@ -219,6 +258,7 @@ function BookingSuccessContent() {
               </div>
             )}
           </div>
+          )}
         </StyledCard>
 
         {/* Important Information */}

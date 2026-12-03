@@ -18,7 +18,8 @@ import {
   QrCode,
   UserCheck,
   PanelLeftClose,
-  PanelLeftOpen
+  PanelLeftOpen,
+  CreditCard
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import LoginPage from './components/LoginPage';
@@ -30,6 +31,8 @@ import AgentManagement from './components/AgentManagement';
 import OperatorLayout from './components/operator/OperatorLayout';
 import MasterBookings from './components/MasterBookings';
 import FieldOperatorDirectory from './components/FieldOperatorDirectory';
+import PaymentFeeSettings from './components/PaymentFeeSettings';
+import PaymentRequestManagement from './components/PaymentRequestManagement';
 
 // Dashboard Component
 const Dashboard = () => {
@@ -595,6 +598,7 @@ const AdminLayout = () => {
   const location = useLocation();
   const isAdmin = user?.role === 'ADMIN';
   const isMasterFieldOperator = user?.role === 'MASTER_FIELD_OPERATOR';
+  const canCreatePaymentRequest = isAdmin || Boolean(user?.permissions?.includes('payments.create_request'));
 
   // Admin-only navigation - operators don't see these
   const adminNavigation = isAdmin
@@ -607,6 +611,7 @@ const AdminLayout = () => {
         { name: 'QR Scanner', href: '/qr-scanner', icon: QrCode },
         { name: 'Analytics', href: '/analytics', icon: BarChart3 },
         { name: 'Users', href: '/users', icon: Users },
+        { name: 'Payment Requests', href: '/payment-requests', icon: CreditCard },
         { name: 'Settings', href: '/settings', icon: Settings },
       ]
     : isMasterFieldOperator
@@ -614,10 +619,12 @@ const AdminLayout = () => {
         { name: 'Dashboard', href: '/', icon: Home },
         { name: 'Bookings', href: '/bookings', icon: Calendar },
         { name: 'Operators', href: '/operators-directory', icon: Building2 },
+        ...(canCreatePaymentRequest ? [{ name: 'Payment Requests', href: '/payment-requests', icon: CreditCard }] : []),
       ]
     : [
         { name: 'Dashboard', href: '/', icon: Home },
         { name: 'Bookings', href: '/bookings', icon: Calendar },
+        ...(canCreatePaymentRequest ? [{ name: 'Payment Requests', href: '/payment-requests', icon: CreditCard }] : []),
       ];
 
   return (
@@ -754,7 +761,8 @@ const AdminLayout = () => {
               <Route path="/analytics" element={isAdmin ? <Analytics /> : <MasterBookings />} />
               <Route path="/users" element={isAdmin ? <UserManagement /> : <MasterBookings />} />
               <Route path="/operators-directory" element={isMasterFieldOperator ? <FieldOperatorDirectory /> : <MasterBookings />} />
-              <Route path="/settings" element={isAdmin ? <div>Settings page coming soon...</div> : <MasterBookings />} />
+              <Route path="/payment-requests" element={canCreatePaymentRequest ? <PaymentRequestManagement /> : <MasterBookings />} />
+              <Route path="/settings" element={isAdmin ? <PaymentFeeSettings /> : <MasterBookings />} />
             </Routes>
           </div>
         </main>

@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
-import { authenticateToken } from '../middleware/auth';
+import { authenticateToken, requirePermission } from '../middleware/auth';
 import { body, validationResult } from 'express-validator';
 import { PaymentMethod, PaymentStatus, Booking, Prisma } from '@prisma/client';
 import { 
@@ -11,6 +11,11 @@ import {
   StandardPaymentRequest 
 } from '../services/payment-gateway.factory';
 import { NotificationService } from '../services/notification.service';
+import { getPaymentFeeQuote } from '../services/payment-fee.service';
+import {
+  createSupportPaymentRequest,
+  SupportPaymentLinkError,
+} from '../services/support-payment-request.service';
 import { getPesapalService } from '../services/pesapal.service';
 import QRCode from 'qrcode';
 import crypto from 'crypto';
@@ -18,17 +23,122 @@ import crypto from 'crypto';
 const router = Router();
 const notificationService = NotificationService.getInstance();
 
+router.get('/support/eligible-bookings', [
+  authenticateToken,
+  requirePermission('payments.create_request'),
+], async (req: Request, res: Response) => {
+  const search = String(req.query.search || '').trim();
+  if (search.length < 2) {
+    return res.status(400).json({ error: 'Search for a passenger by at least 2 characters' });
+  }
+
+  try {
+    const bookings = await prisma.booking.findMany({
+      where: {
+        status: 'PENDING',
+        OR: [
+          { user: { email: { contains: search, mode: 'insensitive' } } },
+          { user: { phone: { contains: search } } },
+          { user: { firstName: { contains: search, mode: 'insensitive' } } },
+          { user: { lastName: { contains: search, mode: 'insensitive' } } },
+        ],
+      },
+      include: {
+        user: { select: { id: true, email: true, firstName: true, lastName: true, phone: true } },
+        route: { select: { origin: true, destination: true, departureTime: true } },
+        payment: { select: { status: true } },
+        bookingOrder: {
+          include: {
+            bookings: { select: { id: true, status: true } },
+            payment: { select: { status: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+
+    res.json({
+      bookings: bookings
+        .filter((booking) => {
+          const order = booking.bookingOrder;
+          const paymentStatus = order?.payment?.status || booking.payment?.status;
+          if (paymentStatus && paymentStatus !== 'FAILED') return false;
+          if (!order) return true;
+          return (
+            ['RETURN', 'MULTI_SEAT', 'SUPPORT_PAYMENT'].includes(order.type) &&
+            ['PENDING', 'FAILED'].includes(order.paymentStatus) &&
+            order.bookings.length <= 20 &&
+            order.bookings.every((item) => item.status === 'PENDING')
+          );
+        })
+        .map((booking) => ({
+          id: booking.id,
+          travelDate: booking.travelDate,
+          seatNumber: booking.seatNumber,
+          totalAmount: booking.totalAmount,
+          passenger: booking.user,
+          route: booking.route,
+          previousPaymentStatus: booking.bookingOrder?.payment?.status || booking.payment?.status || null,
+          paymentGroupBookingIds: booking.bookingOrder?.bookings.map((item) => item.id) || [booking.id],
+          paymentGroupOrderId: booking.bookingOrderId,
+        })),
+    });
+  } catch (error) {
+    console.error('Error searching eligible payment bookings:', error);
+    res.status(500).json({ error: 'Failed to search pending bookings' });
+  }
+});
+
+router.post('/support/request', [
+  authenticateToken,
+  requirePermission('payments.create_request'),
+  body('bookingIds').isArray({ min: 1, max: 20 }),
+  body('bookingIds.*').isString(),
+], async (req: Request, res: Response) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+
+  try {
+    const actor = (req as any).user as { id: string; role: string };
+    const result = await createSupportPaymentRequest(req.body.bookingIds, actor);
+    if (!result.emailSent) {
+      return res.status(502).json({
+        error: 'PesaPal payment was created, but the passenger email could not be sent.',
+        paymentId: result.paymentId,
+        checkoutUrl: result.checkoutUrl,
+        quote: result.quote,
+      });
+    }
+
+    return res.status(201).json({
+      orderId: result.orderId,
+      paymentId: result.paymentId,
+      emailSent: true,
+      quote: result.quote,
+    });
+  } catch (error) {
+    if (error instanceof SupportPaymentLinkError) {
+      return res.status(502).json({
+        error: error.message,
+        paymentId: error.paymentId,
+        checkoutUrl: error.checkoutUrl,
+      });
+    }
+
+    const message = error instanceof Error ? error.message : 'Failed to create support payment request';
+    const status = /select|booking|pending|passenger|email|payment in progress|unique/i.test(message) ? 400 : 500;
+    console.error('Error creating support payment request:', error);
+    return res.status(status).json({ error: status === 400 ? message : 'Failed to create support payment request' });
+  }
+});
+
 async function persistPaymentState(
   payment: { id: string; bookingId: string; bookingOrderId?: string | null },
   status: PaymentStatus,
-  paymentData: Omit<Prisma.PaymentUpdateInput, 'status'> = {},
-  updateLegacyFailedBooking = true
+  paymentData: Omit<Prisma.PaymentUpdateInput, 'status'> = {}
 ) {
-  const bookingStatus = status === 'COMPLETED'
-    ? 'CONFIRMED'
-    : status === 'FAILED'
-      ? 'CANCELLED'
-      : null;
+  const bookingStatus = status === 'COMPLETED' ? 'CONFIRMED' : null;
 
   if (payment.bookingOrderId) {
     await prisma.$transaction(async (tx) => {
@@ -62,7 +172,7 @@ async function persistPaymentState(
     where: { id: payment.id },
     data: { ...paymentData, status },
   });
-  if (bookingStatus && (status !== 'FAILED' || updateLegacyFailedBooking)) {
+  if (bookingStatus) {
     await prisma.booking.update({
       where: { id: payment.bookingId },
       data: { status: bookingStatus },
@@ -73,11 +183,92 @@ async function persistPaymentState(
   }
 }
 
+router.post('/quote', [
+  authenticateToken,
+  body('bookingId').optional().isString(),
+  body('bookingOrderId').optional().isString(),
+  body('bookingIds').optional().isArray({ min: 2, max: 10 }),
+  body('bookingIds.*').optional().isString(),
+  body('method').isIn(Object.values(PaymentMethod)),
+], async (req: Request, res: Response) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+
+  try {
+    const { bookingId, bookingOrderId, bookingIds, method } = req.body;
+    const identifierCount = Number(Boolean(bookingId)) + Number(Boolean(bookingOrderId)) + Number(Array.isArray(bookingIds));
+    if (identifierCount !== 1) {
+      return res.status(400).json({ error: 'Provide exactly one bookingId, bookingIds, or bookingOrderId' });
+    }
+
+    const userId = (req as any).user.id as string;
+    let subtotal = 0;
+    if (bookingOrderId) {
+      const order = await prisma.bookingOrder.findUnique({ where: { id: bookingOrderId } });
+      if (!order) return res.status(404).json({ error: 'Booking order not found' });
+      if (order.userId !== userId) return res.status(403).json({ error: 'Not authorized for this booking order' });
+      subtotal = order.totalAmount;
+    } else if (Array.isArray(bookingIds)) {
+      const uniqueIds = Array.from(new Set(bookingIds));
+      if (uniqueIds.length !== bookingIds.length) {
+        return res.status(400).json({ error: 'Booking identifiers must be unique' });
+      }
+      const bookings = await prisma.booking.findMany({
+        where: { id: { in: uniqueIds } },
+        select: { id: true, userId: true, status: true, bookingOrderId: true, totalAmount: true },
+      });
+      if (bookings.length !== uniqueIds.length) return res.status(404).json({ error: 'One or more bookings were not found' });
+      if (bookings.some((item) => item.userId !== userId)) return res.status(403).json({ error: 'Not authorized for these bookings' });
+      if (bookings.some((item) => item.status !== 'PENDING')) return res.status(400).json({ error: 'All bookings must be pending' });
+
+      const orderIds = new Set(bookings.map((item) => item.bookingOrderId).filter(Boolean));
+      if (orderIds.size > 1 || (orderIds.size === 1 && bookings.some((item) => !item.bookingOrderId))) {
+        return res.status(400).json({ error: 'Bookings must belong to one complete order' });
+      }
+      if (orderIds.size === 1) {
+        const orderId = Array.from(orderIds)[0] as string;
+        const order = await prisma.bookingOrder.findUnique({
+          where: { id: orderId },
+          include: { bookings: { select: { id: true } } },
+        });
+        if (!order || order.userId !== userId || order.type !== 'MULTI_SEAT') {
+          return res.status(400).json({ error: 'Use the booking order identifier for grouped bookings' });
+        }
+        if (order.bookings.length !== uniqueIds.length || order.bookings.some((item) => !uniqueIds.includes(item.id))) {
+          return res.status(400).json({ error: 'Include every booking in the order' });
+        }
+        subtotal = order.totalAmount;
+      } else {
+        subtotal = bookings.reduce((sum, item) => sum + item.totalAmount, 0);
+      }
+    } else {
+      const booking = await prisma.booking.findUnique({ where: { id: bookingId } });
+      if (!booking) return res.status(404).json({ error: 'Booking not found' });
+      if (booking.userId !== userId) return res.status(403).json({ error: 'Not authorized for this booking' });
+      if (booking.status !== 'PENDING') return res.status(400).json({ error: 'Booking must be pending' });
+      if (booking.bookingOrderId) {
+        const order = await prisma.bookingOrder.findUnique({ where: { id: booking.bookingOrderId } });
+        if (!order || order.userId !== userId) return res.status(403).json({ error: 'Not authorized for this booking order' });
+        subtotal = order.totalAmount;
+      } else {
+        subtotal = booking.totalAmount;
+      }
+    }
+
+    return res.json(await getPaymentFeeQuote(method as PaymentMethod, subtotal));
+  } catch (error) {
+    console.error('Error calculating payment quote:', error);
+    return res.status(500).json({ error: 'Failed to calculate payment total' });
+  }
+});
+
 // Initiate payment for a booking
 router.post('/initiate', [
   authenticateToken,
   body('bookingId').optional().isString(),
   body('bookingOrderId').optional().isString(),
+  body('bookingIds').optional().isArray({ min: 2, max: 10 }),
+  body('bookingIds.*').optional().isString(),
   body('method').isIn(['PESAPAL', 'CASH']).withMessage('Valid payment method is required (PESAPAL or CASH)'),
   body('phoneNumber').optional({ checkFalsy: true }).isMobilePhone('any').withMessage('Valid phone number is required for mobile money payments'),
   body('totalAmount').optional().isNumeric().withMessage('totalAmount must be a number'),
@@ -92,15 +283,16 @@ router.post('/initiate', [
     const {
       bookingId,
       bookingOrderId,
+      bookingIds,
       method,
       phoneNumber,
-      totalAmount: requestedTotal,
       returnTo,
     } = req.body;
     const userId = (req as any).user.id;
 
-    if (Boolean(bookingId) === Boolean(bookingOrderId)) {
-      return res.status(400).json({ error: 'Provide exactly one bookingId or bookingOrderId' });
+    const identifierCount = Number(Boolean(bookingId)) + Number(Boolean(bookingOrderId)) + Number(Array.isArray(bookingIds));
+    if (identifierCount !== 1) {
+      return res.status(400).json({ error: 'Provide exactly one bookingId, bookingIds, or bookingOrderId' });
     }
 
     let order: any = null;
@@ -132,6 +324,80 @@ router.post('/initiate', [
       if (!booking || order.bookings.some((item: any) => item.status !== 'PENDING')) {
         return res.status(400).json({ error: 'Booking order is not in pending status' });
       }
+    } else if (Array.isArray(bookingIds)) {
+      const uniqueIds = Array.from(new Set(bookingIds));
+      if (uniqueIds.length !== bookingIds.length) {
+        return res.status(400).json({ error: 'Booking identifiers must be unique' });
+      }
+
+      let selectedBookings = await prisma.booking.findMany({
+        where: { id: { in: uniqueIds } },
+        include: {
+          route: true,
+          user: { select: { id: true, firstName: true, lastName: true, phone: true, email: true } },
+          payment: { select: { status: true } },
+        },
+      });
+      if (selectedBookings.length !== uniqueIds.length) {
+        return res.status(404).json({ error: 'One or more bookings were not found' });
+      }
+      if (selectedBookings.some((item) => item.userId !== userId)) {
+        return res.status(403).json({ error: 'Not authorized for these bookings' });
+      }
+      if (selectedBookings.some((item) => item.status !== 'PENDING')) {
+        return res.status(400).json({ error: 'All bookings must be in pending status' });
+      }
+      if (selectedBookings.some((item) => item.payment && item.payment.status !== 'FAILED')) {
+        return res.status(400).json({ error: 'A booking already has a payment in progress or completed' });
+      }
+
+      const orderIds = new Set(selectedBookings.map((item) => item.bookingOrderId).filter(Boolean));
+      if (orderIds.size > 1 || (orderIds.size === 1 && selectedBookings.some((item) => !item.bookingOrderId))) {
+        return res.status(400).json({ error: 'Bookings must belong to one complete order' });
+      }
+      if (orderIds.size === 1) {
+        const orderId = Array.from(orderIds)[0] as string;
+        order = await prisma.bookingOrder.findUnique({
+          where: { id: orderId },
+          include: { bookings: { include: { route: true, user: { select: { id: true, firstName: true, lastName: true, phone: true, email: true } } } } },
+        });
+        if (!order || order.userId !== userId || order.type !== 'MULTI_SEAT') {
+          return res.status(400).json({ error: 'Use the booking order identifier for grouped bookings' });
+        }
+        if (order.bookings.length !== uniqueIds.length || order.bookings.some((item: any) => !uniqueIds.includes(item.id))) {
+          return res.status(400).json({ error: 'Include every booking in the order' });
+        }
+        booking = order.bookings[0];
+      } else {
+        const subtotal = selectedBookings.reduce((sum, item) => sum + item.totalAmount, 0);
+        order = await prisma.$transaction(async (tx) => {
+          const currentBookings = await tx.booking.findMany({
+            where: { id: { in: uniqueIds }, userId, status: 'PENDING', bookingOrderId: null },
+            select: { id: true, totalAmount: true, payment: { select: { status: true } } },
+          });
+          if (currentBookings.length !== uniqueIds.length ||
+              currentBookings.some((item) => item.payment && item.payment.status !== 'FAILED')) {
+            throw new Error('Selected bookings are no longer available for payment');
+          }
+          const bookingOrder = await tx.bookingOrder.create({
+            data: { userId, type: 'MULTI_SEAT', totalAmount: subtotal },
+          });
+          const attached = await tx.booking.updateMany({
+            where: { id: { in: uniqueIds }, userId, status: 'PENDING', bookingOrderId: null },
+            data: { bookingOrderId: bookingOrder.id, legType: 'OUTBOUND' },
+          });
+          if (attached.count !== uniqueIds.length) throw new Error('Selected bookings changed while payment was being prepared');
+          return bookingOrder;
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        const orderBookings = await prisma.booking.findMany({
+          where: { bookingOrderId: order.id },
+          include: {
+            route: true,
+            user: { select: { id: true, firstName: true, lastName: true, phone: true, email: true } },
+          },
+        });
+        booking = orderBookings[0];
+      }
     } else {
       booking = await prisma.booking.findUnique({
         where: { id: bookingId },
@@ -148,6 +414,20 @@ router.post('/initiate', [
           }
         }
       });
+      if (booking?.bookingOrderId) {
+        order = await prisma.bookingOrder.findUnique({
+          where: { id: booking.bookingOrderId },
+          include: {
+            bookings: {
+              include: {
+                route: true,
+                user: { select: { id: true, firstName: true, lastName: true, phone: true, email: true } },
+              },
+            },
+          },
+        });
+        if (order) booking = order.bookings.find((item: any) => item.id === bookingId) || order.bookings[0];
+      }
     }
 
     if (!booking) {
@@ -165,7 +445,7 @@ router.post('/initiate', [
     // Check if payment already exists
     const existingPayment = await prisma.payment.findFirst({
       where: {
-        ...(bookingOrderId ? { bookingOrderId } : { bookingId }),
+        ...(order ? { bookingOrderId: order.id } : { bookingId: booking.id }),
         status: { in: ['PENDING', 'COMPLETED'] }
       }
     });
@@ -208,7 +488,7 @@ router.post('/initiate', [
           status: existingPayment.status,
           transactionId: existingPayment.transactionId,
           checkoutUrl: providerResponse?.checkoutUrl,
-          message: `Payment already initiated for this ${bookingOrderId ? 'order' : 'booking'}`
+          message: `Payment already initiated for this ${order ? 'order' : 'booking'}`
         });
       }
     }
@@ -237,17 +517,22 @@ router.post('/initiate', [
 
     // Use the requested total if it's a valid multiple of the per-booking amount
     // (covers multi-seat bookings where each seat is a separate booking record)
-    const chargeAmount = order
-      ? order.totalAmount
-      : (requestedTotal && Number(requestedTotal) >= booking.totalAmount)
-        ? Number(requestedTotal)
-        : booking.totalAmount;
+    const subtotalAmount = order ? order.totalAmount : booking.totalAmount;
+    const feeQuote = await getPaymentFeeQuote(method as PaymentMethod, subtotalAmount);
+    const chargeAmount = feeQuote.totalAmount;
 
     // Remove any previously failed payment so we can create a fresh one
     // (bookingId has a unique constraint — only one payment row per booking)
     await prisma.payment.deleteMany({
       where: {
-        ...(bookingOrderId ? { bookingOrderId } : { bookingId }),
+        ...(order
+          ? {
+              OR: [
+                { bookingOrderId: order.id },
+                ...(Array.isArray(bookingIds) ? [{ bookingId: { in: bookingIds } }] : []),
+              ],
+            }
+          : { bookingId }),
         status: 'FAILED',
       }
     });
@@ -259,7 +544,7 @@ router.post('/initiate', [
     const payment = await prisma.payment.create({
       data: {
         bookingId: booking.id,
-        ...(bookingOrderId ? { bookingOrderId } : {}),
+        ...(order ? { bookingOrderId: order.id } : {}),
         userId,
         amount: chargeAmount,
         method: method as PaymentMethod,
@@ -268,7 +553,8 @@ router.post('/initiate', [
         metadata: {
           phoneNumber,
           country: 'UG',
-          currency: 'UGX'
+          currency: 'UGX',
+          feeQuote: { ...feeQuote },
         }
       }
     });
@@ -313,7 +599,7 @@ router.post('/initiate', [
           callbackUrl?: string;
           cancellationUrl?: string;
         } = {
-          amount: booking.totalAmount,
+          amount: chargeAmount,
           currency: 'UGX',
           reference: paymentReference,
           phoneNumber: phoneNumber || booking.user.phone || '',
@@ -365,9 +651,16 @@ router.post('/initiate', [
           }
         });
       }
+      const orderBookings = order
+        ? await prisma.booking.findMany({
+            where: { bookingOrderId: order.id },
+            include: { route: { select: { origin: true, destination: true, departureTime: true } } },
+          })
+        : [];
 
       res.json({
         paymentId: payment.id,
+        bookingOrderId: order?.id,
         paymentReference,
         status: currentPayment?.status || payment.status,
         provider: PaymentGatewayFactory.getMethodDisplayName(method as PaymentMethod),
@@ -376,12 +669,15 @@ router.post('/initiate', [
         message: demoMode && currentPayment?.status === 'COMPLETED' 
           ? 'Demo payment completed successfully' 
           : (paymentResponse.reason || 'Payment initiated successfully'),
+        amount: currentPayment?.amount || payment.amount,
+        feeQuote,
         qrCode: updatedBooking?.qrCode || null,
         bookingDetails: updatedBooking ? {
           id: updatedBooking.id,
           status: updatedBooking.status,
           qrCode: updatedBooking.qrCode
-        } : null
+        } : null,
+        ...(orderBookings.length > 0 ? { bookings: orderBookings } : {}),
       });
     } catch (error) {
       // Handle payment provider errors
@@ -395,7 +691,7 @@ router.post('/initiate', [
               provider: error.provider
             }
           }
-        }, false);
+        });
 
         return res.status(400).json({
           error: error.message,
@@ -412,7 +708,7 @@ router.post('/initiate', [
             message: error instanceof Error ? error.message : 'Unknown error'
           }
         }
-      }, false);
+      });
 
       throw error; // Re-throw to outer catch for logging + response
     }
@@ -550,9 +846,23 @@ router.get('/:paymentId/status', authenticateToken, async (req: Request, res: Re
       }
     }
 
+    const statusBookings = payment.bookingOrderId
+      ? await prisma.booking.findMany({
+          where: { bookingOrderId: payment.bookingOrderId },
+          include: { route: { select: { origin: true, destination: true, departureTime: true } } },
+          orderBy: [{ legType: 'asc' }, { createdAt: 'asc' }],
+        })
+      : [];
+    const primaryBooking = await prisma.booking.findUnique({
+      where: { id: payment.bookingId },
+      include: { route: { select: { origin: true, destination: true, departureTime: true } } },
+    });
+
     res.json({
       paymentId: payment.id,
       status: currentStatus,
+      bookingOrderId: payment.bookingOrderId,
+      feeQuote: (payment.metadata as { feeQuote?: unknown } | null)?.feeQuote,
       amount: payment.amount,
       method: payment.method,
       methodDisplayName: PaymentGatewayFactory.getMethodDisplayName(payment.method),
@@ -560,13 +870,14 @@ router.get('/:paymentId/status', authenticateToken, async (req: Request, res: Re
       transactionId: payment.transactionId,
       createdAt: payment.createdAt,
       message: statusMessage,
-      booking: {
-        id: payment.bookingId,
-        qrCode: (await prisma.booking.findUnique({
-          where: { id: payment.bookingId },
-          select: { qrCode: true, status: true, seatNumber: true }
-        }))?.qrCode || null
-      }
+      booking: primaryBooking ? {
+        id: primaryBooking.id,
+        qrCode: primaryBooking.qrCode || null,
+        status: primaryBooking.status,
+        seatNumber: primaryBooking.seatNumber,
+        route: primaryBooking.route,
+      } : null,
+      ...(statusBookings.length > 0 ? { bookings: statusBookings } : {}),
     });
   } catch (error) {
     console.error('Error checking payment status:', error);
@@ -959,7 +1270,7 @@ router.post('/:paymentId/cancel', authenticateToken, async (req: Request, res: R
         cancelledByUser: true,
         cancelledAt: new Date().toISOString()
       }
-    }, false);
+    });
 
     res.json({ success: true, status: 'FAILED' });
   } catch (error) {

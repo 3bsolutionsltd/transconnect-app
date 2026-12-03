@@ -230,6 +230,9 @@ export const bookingsApi = {
 export const paymentsApi = {
   initiatePayment: (paymentData: any) =>
     apiClient.post('/payments/initiate', paymentData),
+
+  quote: (paymentData: any) =>
+    apiClient.post('/payments/quote', paymentData),
   
   getPaymentStatus: (paymentId: string) =>
     apiClient.get(`/payments/${paymentId}/status`),

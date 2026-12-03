@@ -54,6 +54,8 @@ export default function PaymentScreen({ route, navigation }: any) {
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [paymentStatus, setPaymentStatus] = useState<'pending' | 'registered' | 'success' | 'failed'>('pending');
   const [paymentId, setPaymentId] = useState<string | null>(null);
+  const [feeQuote, setFeeQuote] = useState<any>(null);
+  const [feeQuoteMethod, setFeeQuoteMethod] = useState<PaymentMethod | null>(null);
   const [activeBooking, setActiveBooking] = useState<any>(existingBooking || null);
   const [activeBookings, setActiveBookings] = useState<any[]>(existingOrder?.bookings || (existingBooking ? [existingBooking] : []));
   const [activeOrder, setActiveOrder] = useState<any>(existingOrder || null);
@@ -126,37 +128,36 @@ export default function PaymentScreen({ route, navigation }: any) {
     // PesaPal doesn't require phone number upfront (handled in their checkout)
     // Cash payment doesn't need phone validation
 
-    // Check for duplicate bookings
-    try {
-      const existingBookings = await offlineStorage.getBookings();
-      const travelDateString = typeof searchParams.date === 'string' 
-        ? searchParams.date 
-        : new Date(searchParams.date).toISOString().split('T')[0];
-      
-      const duplicateBooking = existingBookings.find(booking => 
-        booking.routeId === routeData.id &&
-        booking.travelDate.split('T')[0] === travelDateString &&
-        booking.status !== 'CANCELLED'
-      );
+    if (!activeBooking) {
+      try {
+        const existingBookings = await offlineStorage.getBookings();
+        const travelDateString = typeof searchParams.date === 'string'
+          ? searchParams.date
+          : new Date(searchParams.date).toISOString().split('T')[0];
 
-      if (duplicateBooking) {
-        Alert.alert(
-          'Duplicate Booking',
-          `You already have a booking for this route on ${format(new Date(travelDateString), 'MMM dd, yyyy')}. Please check your bookings.`,
-          [
-            { text: 'Cancel', style: 'cancel' },
-            { 
-              text: 'View Booking', 
-              onPress: () => {
-                navigation.navigate('Bookings');
-              }
-            }
-          ]
+        const duplicateBooking = existingBookings.find(booking =>
+          booking.routeId === routeData.id &&
+          booking.travelDate.split('T')[0] === travelDateString &&
+          booking.status !== 'CANCELLED'
         );
-        return;
+
+        if (duplicateBooking) {
+          Alert.alert(
+            'Duplicate Booking',
+            `You already have a booking for this route on ${format(new Date(travelDateString), 'MMM dd, yyyy')}. Please check your bookings.`,
+            [
+              { text: 'Cancel', style: 'cancel' },
+              {
+                text: 'View Booking',
+                onPress: () => navigation.navigate('Bookings')
+              }
+            ]
+          );
+          return;
+        }
+      } catch (err) {
+        console.log('Error checking for duplicates:', err);
       }
-    } catch (err) {
-      console.log('Error checking for duplicates:', err);
     }
 
     setLoading(true);
@@ -182,10 +183,10 @@ export default function PaymentScreen({ route, navigation }: any) {
       let cashPaymentReference: string | null = null;
 
       // If this is a retry payment, use existing booking instead of creating new one
-      if (isRetry && (existingOrder || existingBooking)) {
-        createdOrder = existingOrder;
-        createdBookings = existingOrder?.bookings || [existingBooking];
-        createdBooking = createdBookings.find((booking: any) => booking.legType === 'OUTBOUND') || existingBooking;
+      if (activeBooking || (isRetry && (existingOrder || existingBooking))) {
+        createdOrder = activeOrder || existingOrder;
+        createdBookings = activeBookings.length ? activeBookings : existingOrder?.bookings || [activeBooking || existingBooking];
+        createdBooking = createdBookings.find((booking: any) => booking.legType === 'OUTBOUND') || activeBooking || existingBooking;
         console.log('🔄 Retrying payment for existing booking:', createdBooking.id);
       } else if (tripContext?.journeyType === 'return') {
         const toOrderLeg = (leg: any) => ({
@@ -230,6 +231,37 @@ export default function PaymentScreen({ route, navigation }: any) {
       setActiveBooking(createdBooking);
       setActiveBookings(createdBookings);
       setActiveOrder(createdOrder);
+      const paymentIdentifiers = createdOrder
+        ? { bookingOrderId: createdOrder.id }
+        : createdBookings.length > 1
+          ? { bookingIds: createdBookings.map((booking) => booking.id) }
+          : { bookingId: createdBooking.id };
+      const applyPaymentOrderResponse = (data: any) => {
+        if (!data.bookingOrderId) return;
+        createdOrder = createdOrder || {
+          id: data.bookingOrderId,
+          type: 'MULTI_SEAT',
+          totalAmount: feeQuote.subtotal,
+        };
+        if (Array.isArray(data.bookings) && data.bookings.length > 0) {
+          createdBookings = data.bookings;
+          createdBooking = createdBookings.find((booking: any) => booking.id === createdBooking.id) || createdBookings[0];
+        }
+        setActiveOrder(createdOrder);
+        setActiveBookings(createdBookings);
+        setActiveBooking(createdBooking);
+      };
+      if (!feeQuote || feeQuoteMethod !== selectedMethod) {
+        const quoteResponse = await paymentsApi.quote({
+          ...paymentIdentifiers,
+          method: methodMap[selectedMethod],
+        });
+        setFeeQuote(quoteResponse.data);
+        setFeeQuoteMethod(selectedMethod);
+        setLoading(false);
+        setPaymentStatus('pending');
+        return;
+      }
       const confirmationLegs = createdOrder
         ? ['OUTBOUND', 'RETURN'].map((legType) => {
             const draft = legType === 'OUTBOUND' ? tripContext?.outboundLeg : tripContext?.returnLeg;
@@ -248,13 +280,12 @@ export default function PaymentScreen({ route, navigation }: any) {
       
       // One-way cash keeps its existing client-only flow; grouped orders register one cash payment.
       if (selectedMethod === 'cash') {
-        if (createdOrder) {
-          const cashPaymentResponse = await bookingsApi.initiatePayment({
-            bookingOrderId: createdOrder.id,
-            method: 'CASH',
-          });
-          cashPaymentReference = cashPaymentResponse.data.paymentReference || null;
-        }
+        const cashPaymentResponse = await bookingsApi.initiatePayment({
+          ...paymentIdentifiers,
+          method: 'CASH',
+        });
+        applyPaymentOrderResponse(cashPaymentResponse.data);
+        cashPaymentReference = cashPaymentResponse.data.paymentReference || null;
         setPaymentStatus('registered');
         setLoading(false);
 
@@ -278,6 +309,8 @@ export default function PaymentScreen({ route, navigation }: any) {
             searchParams,
             paymentRef: cashPaymentReference || 'CASH-' + createdBooking.id,
             isCashPayment: true,
+            feeQuote: cashPaymentResponse.data.feeQuote || feeQuote,
+            paymentAmount: cashPaymentResponse.data.amount || feeQuote.totalAmount,
           });
         }, 1500);
         return;
@@ -285,14 +318,14 @@ export default function PaymentScreen({ route, navigation }: any) {
       
       // For PesaPal payment, initiate payment
       const paymentData = {
-        ...(createdOrder ? { bookingOrderId: createdOrder.id } : { bookingId: createdBooking.id }),
+        ...paymentIdentifiers,
         method: methodMap[selectedMethod],
         phoneNumber: phoneNumber ? phoneNumber.replace(/\s/g, '') : undefined,
-        ...(!createdOrder ? { totalAmount: displayTotalAmount } : {}),
       };
 
       // Call payment API
       const paymentResponse = await bookingsApi.initiatePayment(paymentData);
+      applyPaymentOrderResponse(paymentResponse.data);
       setPaymentId(paymentResponse.data.paymentId || null);
       
       // Check if we have a checkout URL (PesaPal redirect flow)
@@ -314,7 +347,7 @@ export default function PaymentScreen({ route, navigation }: any) {
 
         // Send payment success notification
         await notificationService.sendPaymentSuccess(
-          displayTotalAmount,
+          Number(paymentResponse.data.amount || feeQuote.totalAmount),
           paymentResponse.data.payment?.reference || paymentResponse.data.paymentReference
         );
 
@@ -343,6 +376,8 @@ export default function PaymentScreen({ route, navigation }: any) {
             route: routeData,
             searchParams,
             paymentRef: paymentResponse.data.payment?.reference || paymentResponse.data.paymentReference,
+            feeQuote: paymentResponse.data.feeQuote || feeQuote,
+            paymentAmount: paymentResponse.data.amount || feeQuote.totalAmount,
           });
         }, 1500);
       } else {
@@ -361,6 +396,8 @@ export default function PaymentScreen({ route, navigation }: any) {
             searchParams,
             paymentRef: paymentResponse.data.paymentReference,
             isPaymentPending: true,
+            feeQuote: paymentResponse.data.feeQuote || feeQuote,
+            paymentAmount: paymentResponse.data.amount || feeQuote.totalAmount,
           });
         }, 1500);
       }
@@ -440,7 +477,11 @@ export default function PaymentScreen({ route, navigation }: any) {
           styles.paymentMethod,
           isSelected && styles.paymentMethodSelected,
         ]}
-        onPress={() => setSelectedMethod(method.id)}
+        onPress={() => {
+          setSelectedMethod(method.id);
+          setFeeQuote(null);
+          setFeeQuoteMethod(null);
+        }}
       >
         <View style={styles.paymentMethodContent}>
           <View
@@ -528,10 +569,28 @@ export default function PaymentScreen({ route, navigation }: any) {
             <Text style={styles.summaryLabel}>Passengers</Text>
             <Text style={styles.summaryValue}>{passengers}</Text>
           </View>
+          <View style={styles.summaryRow}>
+            <Text style={styles.summaryLabel}>Ticket subtotal</Text>
+            <Text style={styles.summaryValue}>
+              UGX {Number(feeQuote?.subtotal ?? displayTotalAmount).toLocaleString()}
+            </Text>
+          </View>
+          <View style={styles.summaryRow}>
+            <Text style={styles.summaryLabel}>Payment service fee</Text>
+            <Text style={styles.summaryValue}>
+              {feeQuote && feeQuoteMethod === selectedMethod
+                ? `UGX ${Number(feeQuote.feeAmount).toLocaleString()}`
+                : 'Calculated before payment'}
+            </Text>
+          </View>
           <View style={[styles.summaryRow, styles.totalRow]}>
-            <Text style={styles.totalLabel}>Total Amount</Text>
+            <Text style={styles.totalLabel}>Total due</Text>
             <Text style={styles.totalValue}>
-              UGX {displayTotalAmount.toLocaleString()}
+              UGX {Number(
+                feeQuote && feeQuoteMethod === selectedMethod
+                  ? feeQuote.totalAmount
+                  : displayTotalAmount
+              ).toLocaleString()}
             </Text>
           </View>
         </View>
@@ -620,7 +679,11 @@ export default function PaymentScreen({ route, navigation }: any) {
           ) : (
             <>
               <Text style={styles.payButtonText}>
-                {user ? `Continue · UGX ${displayTotalAmount.toLocaleString()}` : 'Verify phone & continue'}
+                {user
+                  ? feeQuote && feeQuoteMethod === selectedMethod
+                    ? `Confirm payment · UGX ${Number(feeQuote.totalAmount).toLocaleString()}`
+                    : `Review total · UGX ${displayTotalAmount.toLocaleString()}`
+                  : 'Verify phone & continue'}
               </Text>
               <Ionicons name="arrow-forward" size={20} color="#FFFFFF" />
             </>
@@ -750,12 +813,18 @@ export default function PaymentScreen({ route, navigation }: any) {
                   let paymentConfirmed = false;
                   let paymentFailed = false;
                   let paymentReference = paymentId || 'PESAPAL-PENDING';
+                  let confirmedAmount = feeQuote.totalAmount;
+                  let confirmedFeeQuote = feeQuote;
+                  let confirmedBookings = activeBookings;
                   if (paymentId) {
                     try {
                       const paymentStatusResponse = await paymentsApi.getPaymentStatus(paymentId);
                       paymentConfirmed = paymentStatusResponse.data.status === 'COMPLETED';
                       paymentFailed = paymentStatusResponse.data.status === 'FAILED';
                       paymentReference = paymentStatusResponse.data.reference || paymentReference;
+                      confirmedAmount = paymentStatusResponse.data.amount || confirmedAmount;
+                      confirmedFeeQuote = paymentStatusResponse.data.feeQuote || confirmedFeeQuote;
+                      confirmedBookings = paymentStatusResponse.data.bookings || confirmedBookings;
                     } catch (error) {
                       console.error('Unable to verify PesaPal payment status:', error);
                     }
@@ -774,12 +843,14 @@ export default function PaymentScreen({ route, navigation }: any) {
 
                     navigation.navigate('BookingConfirmation', {
                       booking: activeBooking || existingBooking || { id: 'PENDING' },
-                      bookings: activeBookings,
+                      bookings: confirmedBookings,
                       bookingOrder: activeOrder,
                       route: routeData,
                       searchParams,
                       paymentRef: paymentReference,
                       isPaymentPending: !paymentConfirmed,
+                      feeQuote: confirmedFeeQuote,
+                      paymentAmount: confirmedAmount,
                     });
                   }, 1500);
                 } else if (navState.url.includes('/payment/cancel') || 

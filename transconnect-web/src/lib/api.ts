@@ -206,6 +206,14 @@ export async function createBooking(token: string | null, payload: any) {
   return res.data;
 }
 
+export async function createReturnBookingOrder(payload: {
+  outbound: Record<string, unknown>;
+  return: Record<string, unknown>;
+}) {
+  const res = await api.post('/bookings/round-trip', payload);
+  return res.data;
+}
+
 export async function getMyBookings(token: string | null) {
   const headers: any = {};
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -236,14 +244,32 @@ export async function getBookingStatus(bookingId: string, token: string | null) 
 
 // Payment API functions
 export const paymentApi = {
+  async status(paymentId: string) {
+    const response = await api.get(`/payments/${encodeURIComponent(paymentId)}/status`);
+    return response.data;
+  },
+
   async initiate(paymentData: {
-    bookingId: string;
+    bookingId?: string;
+    bookingIds?: string[];
+    bookingOrderId?: string;
     method: string;
     phoneNumber?: string;
     totalAmount?: number;
     returnTo?: string;
   }) {
     const response = await api.post('/payments/initiate', paymentData);
+    return response.data;
+  },
+
+  async quote(paymentData: {
+    bookingId?: string;
+    bookingIds?: string[];
+    bookingOrderId?: string;
+    method: string;
+    totalAmount?: number;
+  }) {
+    const response = await api.post('/payments/quote', paymentData);
     return response.data;
   },
 
