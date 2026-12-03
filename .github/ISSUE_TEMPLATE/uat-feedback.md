@@ -9,3 +9,17 @@ Check seat selection: On web and mobile, confirm seats show their class, and tha
 - Check tickets: After booking, confirm the class and fare appear on the booking confirmation and ticket details.
 Check an intermediate-stop fare, if available: The current rule scales the class fare proportionally from the full-route fare for partial journeys.
 - Try the transfer flow: The passenger can select a target class and seat. Higher-fare transfers are not fully complete—the additional-payment settlement flow remains unfinished. The current transfer screen also targets the same route.
+
+# New Issues
+- When one books multiple seats, the checkout only picks the price for one for payment. This is happening in both Web and Mobile
+- When one doesn't complete payments for bulk or multiple seats (due to above), when they return to bookings, they can't pay for all at once. they have to pay one by one. We need to polish this so that its seamless and easy to use for the paassengers.
+- We need a way of initating payments from within the system for the team incase passengers are finding chaallenges with payments
+- Lets add a virtual assistant to help with issues, queries etc
+- Lets also add a clear way to reach support from the app and when. Right now its hard to do that. Also let the tickets have a clear way for passengers to contact help or support
+- CC all bookings to bookings@transconnect.app and all payments to payments@transconnect.app ontop of the various users receiving them
+- We need clear instructions on the tickets regardings bookings, pickups etc. Lets look at the relevant information that is required
+- Can we have a configuratble setup for some of these e.g support contacts and information, adding or editing instructions and relevant information to the users
+
+# Return Roues Issues
+- Testing in web, its quite easy to miss the return date. Since its new, lets make it hard to miss
+- When one selects a return trip but has the system dosn't have a return route, the workflow stops there. What's the best workflow to implement here?
