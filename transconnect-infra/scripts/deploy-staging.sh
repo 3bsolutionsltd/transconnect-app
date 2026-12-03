@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # =============================================================
 # Deploy TransConnect STAGING to VPS
-# Usage:  bash deploy-staging.sh [--build] [--migrate-only]
+# Usage:  bash deploy-staging.sh [--build] [--migrate-only] [--expected-sha SHA]
 # Flags:
 #   --build          Force rebuild of all Docker images
 #   --migrate-only   Only run DB migrations, skip rebuilding
+#   --expected-sha   Require the checked-out commit to match this SHA and be clean
 # =============================================================
 set -euo pipefail
 
@@ -22,10 +23,27 @@ COMPOSE_FILE="$SCRIPT_DIR/../docker/docker-compose.staging.yml"
 ENV_FILE="/opt/transconnect/staging/.env"
 FORCE_BUILD=false
 MIGRATE_ONLY=false
+EXPECTED_SHA=""
 
-for arg in "$@"; do
-    [[ "$arg" == "--build"         ]] && FORCE_BUILD=true
-    [[ "$arg" == "--migrate-only"  ]] && MIGRATE_ONLY=true
+while (($#)); do
+    case "$1" in
+        --build)
+            FORCE_BUILD=true
+            shift
+            ;;
+        --migrate-only)
+            MIGRATE_ONLY=true
+            shift
+            ;;
+        --expected-sha)
+            (($# >= 2)) || error "--expected-sha requires a commit SHA"
+            EXPECTED_SHA="$2"
+            shift 2
+            ;;
+        *)
+            error "Unknown argument: $1"
+            ;;
+    esac
 done
 
 # ── Pre-flight checks ─────────────────────────────────────────
@@ -34,19 +52,18 @@ section "Pre-flight checks"
 [[ -f "$ENV_FILE"     ]] || error "Staging .env not found: $ENV_FILE\n  Copy from transconnect-infra/.env.staging.example and fill in secrets."
 command -v docker &>/dev/null || error "Docker is not installed."
 
+ACTUAL_SHA=$(git -C "$REPO_ROOT" rev-parse HEAD)
+if [[ -n "$EXPECTED_SHA" ]]; then
+    [[ "$ACTUAL_SHA" == "$EXPECTED_SHA" ]] || error "Checked-out commit $ACTUAL_SHA does not match expected SHA $EXPECTED_SHA"
+    [[ -z "$(git -C "$REPO_ROOT" status --porcelain)" ]] || error "Expected-SHA checkout is not clean"
+fi
+
 info "Compose file : $COMPOSE_FILE"
 info "Env file     : $ENV_FILE"
 info "Force build  : $FORCE_BUILD"
+info "Commit       : $ACTUAL_SHA"
 
-# ── Pull latest code ──────────────────────────────────────────
-section "Pulling latest code"
-cd "$REPO_ROOT"
-git config pull.rebase false
-git fetch origin
-CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-git pull origin "$CURRENT_BRANCH" || warn "Could not pull — working with local HEAD"
-GIT_SHA=$(git rev-parse --short HEAD)
-info "HEAD: $GIT_SHA"
+GIT_SHA=$(git rev-parse --short "$ACTUAL_SHA")
 
 if [[ "$MIGRATE_ONLY" == "true" ]]; then
     section "Running DB migrations only"

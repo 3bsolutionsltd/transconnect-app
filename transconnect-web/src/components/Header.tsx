@@ -23,7 +23,7 @@ import TransConnectLogo from '@/components/branding/TransConnectLogo';
 import PlayStoreCTA from '@/components/PlayStoreCTA';
 
 export default function Header() {
-  const { user, isAuthenticated, logout } = useAuth();
+  const { user, isAuthenticated, loading, logout } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const pathname = usePathname();
@@ -106,7 +106,7 @@ export default function Header() {
 
           {/* Desktop Auth */}
           <div className="hidden lg:flex items-center space-x-3">
-            {isAuthenticated ? (
+            {!loading && (isAuthenticated ? (
               <div className="flex items-center space-x-3">
                 <div className="h-10 rounded-xl bg-[#13273d] border border-[#1f3a58] text-slate-300 hover:text-white flex items-center justify-center px-2">
                   <NotificationCenter />
@@ -175,7 +175,7 @@ export default function Header() {
                   <Button className="bg-[#00D9A3] hover:bg-[#00E5B0] text-white">Sign Up</Button>
                 </Link>
               </div>
-            )}
+            ))}
           </div>
 
           {/* Mobile menu button */}
@@ -265,7 +265,7 @@ export default function Header() {
                 <div className="px-3 pb-3">
                   <PlayStoreCTA compact source="header_mobile_utility" className="w-full justify-center" onClick={() => setMobileMenuOpen(false)} />
                 </div>
-                {isAuthenticated ? (
+                {!loading && (isAuthenticated ? (
                   <div className="space-y-1">
                     <div className="px-3 py-3 flex items-center justify-between text-slate-100 font-medium border-b border-[#1a3a5c]">
                       <div>
@@ -309,7 +309,7 @@ export default function Header() {
                       Sign Up
                     </Link>
                   </div>
-                )}
+                ))}
               </div>
             </div>
           </div>
