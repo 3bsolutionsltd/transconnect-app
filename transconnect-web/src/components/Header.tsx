@@ -2,7 +2,8 @@
 import React from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/contexts/AuthContext';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { usePathname } from 'next/navigation';
 import { 
   User, 
@@ -15,7 +16,8 @@ import {
   Search,
   Ticket,
   UserCircle,
-  ChevronDown
+  ChevronDown,
+  Link2
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import NotificationCenter from '@/components/notifications/NotificationCenter';
@@ -23,45 +25,55 @@ import TransConnectLogo from '@/components/branding/TransConnectLogo';
 import PlayStoreCTA from '@/components/PlayStoreCTA';
 import { StatusNotice } from '@/components/styled';
 
-function AccountLinkingNotice({
-  mobile,
-  onSignOut,
-  onNavigate,
-}: {
-  mobile?: boolean;
-  onSignOut: () => void;
-  onNavigate?: () => void;
-}) {
+function AccountLinkingBanner({ onSignOut }: { onSignOut: () => void }) {
   return (
-    <StatusNotice
-      variant="warning"
-      role="group"
-      aria-label="TransConnect account linking required"
-      className={mobile ? 'space-y-2' : 'flex max-w-[520px] items-center gap-3'}
-    >
-      <div>
-        <div role="status" aria-live="polite">
-          <p className="font-semibold">Google is signed in, but TransConnect is not.</p>
-          <p className="mt-1">This account must be linked before you can access TransConnect.</p>
-        </div>
-      </div>
-      <div className={mobile ? 'flex flex-wrap gap-3' : 'flex shrink-0 gap-3'}>
-        <Link
-          href="/login"
-          onClick={onNavigate}
-          className="font-semibold underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+    <section className="border-b border-yellow-200 bg-white" aria-labelledby="account-linking-title">
+      <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6">
+        <StatusNotice
+          variant="warning"
+          aria-labelledby="account-linking-title"
+          className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:p-5"
         >
-          Sign in with existing account
-        </Link>
-        <button
-          type="button"
-          onClick={onSignOut}
-          className="font-semibold underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
-        >
-          Sign out of Google
-        </button>
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-yellow-800 shadow-sm">
+              <Link2 className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <div role="status" aria-live="polite">
+                <h2 id="account-linking-title" className="font-semibold text-slate-950">
+                  Google sign-in succeeded, but you are not signed in to TransConnect
+                </h2>
+                <p className="mt-1 text-slate-800">
+                  We found an existing TransConnect account for this email, but this Google identity is not linked to it.
+                </p>
+              </div>
+              <p className="mt-2 text-sm text-slate-700">
+                Want to connect Google?{' '}
+                <Link href="/contact" className="font-semibold underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
+                  Contact support
+                </Link>
+                .
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-col gap-2 sm:min-w-52">
+            <Link href="/login" className={cn(buttonVariants(), 'h-10 w-full rounded-xl font-semibold')}>
+              <LogIn className="mr-2 h-4 w-4" aria-hidden="true" />
+              Sign in with existing account
+            </Link>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onSignOut}
+              className="h-10 w-full rounded-xl font-semibold"
+            >
+              <LogOut className="mr-2 h-4 w-4" aria-hidden="true" />
+              Sign out of Google
+            </Button>
+          </div>
+        </StatusNotice>
       </div>
-    </StatusNotice>
+    </section>
   );
 }
 
@@ -116,9 +128,10 @@ export default function Header() {
   }
 
   return (
+    <>
     <header className="bg-[#0d1b2a] border-b border-[#1a3a5c] sticky top-0 z-50 shadow-sm">
       <div className="max-w-7xl mx-auto px-4 sm:px-6">
-        <div className="flex justify-between items-center min-h-14 sm:min-h-16 py-2">
+        <div className="flex justify-between items-center h-14 sm:h-16">
           {/* Logo */}
           <Link href="/" aria-label="TransConnect home" className="flex items-center touch-manipulation">
             <TransConnectLogo
@@ -203,7 +216,10 @@ export default function Header() {
                 </div>
               </div>
             ) : accountLinkingRequired ? (
-              <AccountLinkingNotice onSignOut={logout} />
+              <span role="status" className="inline-flex items-center gap-2 rounded-lg border border-yellow-200/20 bg-yellow-300/10 px-3 py-2 text-sm font-medium text-yellow-100">
+                <Link2 className="h-4 w-4" aria-hidden="true" />
+                Account linking required
+              </span>
             ) : (
               <div className="flex items-center space-x-3">
                 <Link href="/login">
@@ -224,6 +240,11 @@ export default function Header() {
           </div>
 
           {/* Mobile menu button */}
+          {accountLinkingRequired && (
+            <span className="lg:hidden mr-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-yellow-200/20 bg-yellow-300/10 text-yellow-100" role="status" aria-label="Google account linking required" title="Google account linking required">
+              <Link2 className="h-4 w-4" aria-hidden="true" />
+            </span>
+          )}
           <button
             className="lg:hidden p-2 touch-manipulation min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg hover:bg-slate-700 active:bg-slate-600 transition-colors"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -235,11 +256,6 @@ export default function Header() {
               <Menu className="h-6 w-6 text-slate-100" />
             )}
           </button>
-          {accountLinkingRequired && (
-            <p className="lg:hidden max-w-36 px-2 text-right text-xs font-semibold text-yellow-200" role="status">
-              Google signed in; account linking required
-            </p>
-          )}
         </div>
 
         {/* Mobile Navigation */}
@@ -342,10 +358,7 @@ export default function Header() {
                     </button>
                   </div>
                 ) : accountLinkingRequired ? (
-                  <AccountLinkingNotice mobile onSignOut={() => {
-                    logout();
-                    setMobileMenuOpen(false);
-                  }} onNavigate={() => setMobileMenuOpen(false)} />
+                  null
                 ) : (
                   <div className="space-y-2">
                     <Link 
@@ -371,5 +384,7 @@ export default function Header() {
         )}
       </div>
     </header>
+    {accountLinkingRequired && <AccountLinkingBanner onSignOut={logout} />}
+    </>
   );
 }

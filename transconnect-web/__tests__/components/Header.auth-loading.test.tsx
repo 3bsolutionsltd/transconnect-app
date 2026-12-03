@@ -52,13 +52,20 @@ describe('Header authentication loading state', () => {
     expect(screen.getByText('Sign Up')).toBeInTheDocument();
   });
 
-  it('explains that Google is signed in but the TransConnect account needs linking', () => {
+  it('shows an account-linking banner outside the navigation with clear next steps', () => {
     mockAuthState(false, true);
 
     render(<Header />);
 
-    expect(screen.getByText('Google is signed in, but TransConnect is not.')).toBeInTheDocument();
+    const banner = screen.getByRole('region', {
+      name: 'Google sign-in succeeded, but you are not signed in to TransConnect',
+    });
+
+    expect(banner).toBeInTheDocument();
+    expect(banner.closest('header')).toBeNull();
+    expect(screen.getByText(/this Google identity is not linked to it/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Sign in with existing account' })).toHaveAttribute('href', '/login');
+    expect(screen.getByRole('link', { name: 'Contact support' })).toHaveAttribute('href', '/contact');
     expect(screen.queryByText('Sign In')).not.toBeInTheDocument();
     expect(screen.queryByText('Sign Up')).not.toBeInTheDocument();
   });
