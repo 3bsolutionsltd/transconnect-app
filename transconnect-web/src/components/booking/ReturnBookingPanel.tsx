@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { AxiosError } from 'axios';
 import { useAuth } from '@/contexts/AuthContext';
 import { createReturnBookingOrder, fetchRouteById, fetchRoutes } from '@/lib/api';
+import { createBookingPaymentUrl } from '@/lib/bookingPaymentNavigation';
 import { resolveServiceClasses } from '@/lib/routeServiceClassPricing';
 import SeatMap from './SeatMap';
 import { StyledButton } from '@/components/styled';
@@ -241,30 +242,7 @@ export default function ReturnBookingPanel({
         throw new Error('The booking service returned an incomplete order.');
       }
 
-      const bookingData = {
-        id: outboundBooking.id,
-        bookingOrderId: result.order.id,
-        orderType: 'RETURN',
-        totalAmount: result.order.totalAmount,
-        route: outboundBooking.route,
-        travelDate: outboundBooking.travelDate,
-        seatNumber: bookings.map((booking) => booking.seatNumber).join(', '),
-        groupedBookings: bookings.map((booking) => ({
-          id: booking.id,
-          legType: booking.legType,
-          route: booking.route,
-          travelDate: booking.travelDate,
-          seatNumber: booking.seatNumber,
-          passengerFirstName: booking.passengerFirstName,
-          passengerLastName: booking.passengerLastName,
-          totalAmount: booking.totalAmount,
-          qrCode: booking.qrCode,
-        })),
-      };
-      const params = new URLSearchParams({
-        booking: encodeURIComponent(JSON.stringify(bookingData)),
-      });
-      router.push(`/payment?${params.toString()}`);
+      router.push(createBookingPaymentUrl([outboundBooking.id]));
     } catch (bookingError: unknown) {
       console.error('Unable to create return booking:', bookingError);
       const apiError = bookingError instanceof AxiosError

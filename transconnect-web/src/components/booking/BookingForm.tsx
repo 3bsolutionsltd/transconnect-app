@@ -3,6 +3,7 @@ import React, { useCallback, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createBooking } from '../../lib/api';
+import { createBookingPaymentUrl } from '@/lib/bookingPaymentNavigation';
 import { useAuth } from '@/contexts/AuthContext';
 import { useNotificationService } from '@/lib/notificationService';
 import StopSelector from './StopSelector';
@@ -20,7 +21,6 @@ type Props = {
   returnTo?: string;
   routeOrigin?: string;
   routeDestination?: string;
-  routeDepartureTime?: string;
   serviceClasses?: RouteServiceClassOption[];
 };
 
@@ -33,7 +33,6 @@ export default function BookingForm({
   returnTo,
   routeOrigin,
   routeDestination,
-  routeDepartureTime,
   serviceClasses = [],
 }: Props) {
   const [travelDate, setTravelDate] = useState(defaultTravelDate || '');
@@ -176,42 +175,26 @@ export default function BookingForm({
       
       // Handle API response - it returns an object with bookings array and summary
       const primaryBooking = result.bookings ? result.bookings[0] : result;
-      const bookingId = primaryBooking?.id || 'Unknown';
+      const bookingId = primaryBooking?.id;
+      if (typeof bookingId !== 'string' || !bookingId) {
+        throw new Error('The booking service did not return a booking ID.');
+      }
       
       notificationService.onBookingCreated(bookingId, routeDetails);
       
       if (onSuccess) onSuccess(result);
-      
-        // Use the summary data for payment page (includes totalAmount and route info)
-        const bookingForPayment = {
-          id: bookingId,
-          ...(result.bookings?.length > 1
-            ? { bookingIds: result.bookings.map((booking: any) => booking.id) }
-            : {}),
-          totalAmount: result.summary?.totalAmount || calculateTotal(),
-          route: {
-            origin: boardingStop || routeOrigin || 'Origin',
-            destination: alightingStop || routeDestination || 'Destination',
-            departureTime: routeDepartureTime || null
-          },
-          travelDate: travelDate,
-          seatNumber: selectedSeats.join(', '),
-          passengers: passengers.map((p, i) => ({
-            name: `${p.firstName} ${p.lastName}`.trim(),
-            seatNumber: selectedSeats[i],
-            serviceClass: getServiceClassForSeat(selectedSeats[i])?.name || 'Standard',
-            price: getSeatFare(selectedSeats[i]),
-          })),
-          pricePerSeat: calculateTotal() / selectedSeats.length,
-          boardingStop: boardingStop,
-          alightingStop: alightingStop,
-          qrCode: primaryBooking?.qrCode || null
-        };
 
-      const bookingData = encodeURIComponent(JSON.stringify(bookingForPayment));
-      const paymentParams = new URLSearchParams({ booking: bookingData });
-      if (returnTo) paymentParams.set('returnTo', returnTo);
-      router.push(`/payment?${paymentParams.toString()}`);
+      const bookingIds: string[] = Array.isArray(result.bookings)
+        ? Array.from(new Set<string>(
+            result.bookings
+              .map((booking: { id?: string }) => booking.id)
+              .filter((id: string | undefined): id is string => Boolean(id))
+          ))
+        : [];
+      router.push(createBookingPaymentUrl(
+        bookingIds.length > 1 ? bookingIds : [bookingId],
+        returnTo,
+      ));
     } catch (err: any) {
       setError(err?.response?.data?.error || err.message || 'Booking failed. Please try again.');
     } finally {

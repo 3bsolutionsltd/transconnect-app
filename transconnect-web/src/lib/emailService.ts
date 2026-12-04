@@ -2,6 +2,7 @@
  * Email Notification Service for TransConnect App
  * Handles email notifications for critical booking actions
  */
+import { createBookingPaymentUrl } from './bookingPaymentNavigation';
 
 export interface EmailNotificationData {
   userId: string;
@@ -80,7 +81,7 @@ class EmailNotificationService implements EmailService {
     await this.sendEmail('payment-failure', {
       ...data,
       subject: `Payment Failed - ${data.routeDetails}`,
-      retryUrl: `${window.location.origin}/payment?booking=${data.bookingId}`,
+      retryUrl: `${window.location.origin}${createBookingPaymentUrl([data.bookingId])}`,
     });
   }
 

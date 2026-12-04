@@ -305,7 +305,6 @@ export default function RoutePage({ params }: { params: { id: string } }) {
                     returnTo={returnTo}
                     routeOrigin={route.origin}
                     routeDestination={route.destination}
-                    routeDepartureTime={route.departureTime}
                   />
                 </>
               )}
