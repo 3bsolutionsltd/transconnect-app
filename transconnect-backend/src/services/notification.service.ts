@@ -219,7 +219,7 @@ export class NotificationService {
       `Travel: ${bookingData.date} at ${bookingData.time}`,
       `Seat(s): ${bookingData.seatNumber}`,
       `Amount due: UGX ${bookingData.amount.toLocaleString()}`,
-    ].join('\n')).catch((error) => console.error('Unable to queue Telegram booking notification:', error));
+    ].join('\n'), bookingData.bookingId).catch((error) => console.error('Unable to queue Telegram booking notification:', error));
   }
 
   /**

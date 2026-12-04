@@ -23,6 +23,7 @@ const PAYMENT_COLORS: Record<string, string> = {
 export default function MasterBookings() {
   const token = localStorage.getItem('admin_token');
   const currentUser = JSON.parse(localStorage.getItem('admin_user') || 'null');
+  const linkedBookingId = new URLSearchParams(window.location.search).get('bookingId')?.trim() || '';
 
   // Data
   const [bookings, setBookings]   = useState<any[]>([]);
@@ -33,7 +34,7 @@ export default function MasterBookings() {
   const [error, setError]         = useState('');
 
   // Filters
-  const [search, setSearch]             = useState('');
+  const [search, setSearch]             = useState(linkedBookingId);
   const [statusFilter, setStatusFilter] = useState('');
   const [paymentFilter, setPaymentFilter] = useState('');
   const [operatorFilter, setOperatorFilter] = useState('');
@@ -46,7 +47,7 @@ export default function MasterBookings() {
 
   // Action state
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
-  const [expandedId, setExpandedId]     = useState<string | null>(null);
+  const [expandedId, setExpandedId]     = useState<string | null>(linkedBookingId || null);
   const [assigningId, setAssigningId]   = useState<string | null>(null);
   const [ledgerLoadingId, setLedgerLoadingId] = useState<string | null>(null);
   const [ledgerNotesSavingId, setLedgerNotesSavingId] = useState<string | null>(null);
