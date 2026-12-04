@@ -55,6 +55,26 @@ router.get('/pending-cash', authenticateToken, async (req: Request, res: Respons
             },
           },
         },
+        bookingOrders: {
+          include: {
+            bookingOrder: {
+              include: {
+                bookings: {
+                  select: {
+                    id: true,
+                    legType: true,
+                    status: true,
+                    travelDate: true,
+                    seatNumber: true,
+                    passengerFirstName: true,
+                    passengerLastName: true,
+                    route: { select: { origin: true, destination: true, departureTime: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
         booking: {
           include: {
             route: {
@@ -104,13 +124,20 @@ router.get('/pending-cash', authenticateToken, async (req: Request, res: Respons
           destination: payment.booking.route.destination,
           departureTime: payment.booking.route.departureTime
         },
-        order: payment.bookingOrder
-          ? {
-              id: payment.bookingOrder.id,
-              totalAmount: payment.bookingOrder.totalAmount,
-              legs: payment.bookingOrder.bookings,
-            }
-          : null,
+        order: (() => {
+          const linkedOrders = [
+            ...(payment.bookingOrder ? [payment.bookingOrder] : []),
+            ...payment.bookingOrders.map((link) => link.bookingOrder),
+          ];
+          const orders = Array.from(new Map(linkedOrders.map((item) => [item.id, item])).values());
+          return orders.length > 0
+            ? {
+                id: orders[0].id,
+                totalAmount: orders.reduce((sum, item) => sum + item.totalAmount, 0),
+                legs: orders.flatMap((item) => item.bookings),
+              }
+            : null;
+        })(),
         bus: {
           plateNumber: payment.booking.route.bus.plateNumber,
           model: payment.booking.route.bus.model
@@ -162,6 +189,15 @@ router.post('/:paymentId/process', [
             bookings: { select: { id: true, legType: true, status: true } },
           },
         },
+        bookingOrders: {
+          include: {
+            bookingOrder: {
+              include: {
+                bookings: { select: { id: true, legType: true, status: true } },
+              },
+            },
+          },
+        },
         booking: {
           include: {
             route: {
@@ -207,13 +243,17 @@ router.post('/:paymentId/process', [
           }
         }
       });
-      if (payment.bookingOrderId) {
-        await tx.bookingOrder.update({
-          where: { id: payment.bookingOrderId },
+      const bookingOrderIds = Array.from(new Set([
+        ...(payment.bookingOrderId ? [payment.bookingOrderId] : []),
+        ...payment.bookingOrders.map((link) => link.bookingOrderId),
+      ]));
+      if (bookingOrderIds.length > 0) {
+        await tx.bookingOrder.updateMany({
+          where: { id: { in: bookingOrderIds } },
           data: { paymentStatus: newStatus },
         });
         await tx.booking.updateMany({
-          where: { bookingOrderId: payment.bookingOrderId },
+          where: { bookingOrderId: { in: bookingOrderIds } },
           data: { status: bookingStatus },
         });
       } else {
@@ -231,7 +271,11 @@ router.post('/:paymentId/process', [
     // Generate QR code if payment confirmed
     if (action === 'confirm') {
       try {
-        const bookingIds = payment.bookingOrder?.bookings.map((item) => item.id) || [payment.bookingId];
+        const bookingIds = Array.from(new Set([
+          ...(payment.bookingOrder?.bookings.map((item) => item.id) || []),
+          ...payment.bookingOrders.flatMap((link) => link.bookingOrder.bookings.map((item) => item.id)),
+          payment.bookingId,
+        ]));
         await Promise.all(bookingIds.map((id) => generateBookingQRCode(id)));
         console.log(`Manual payment confirmed for ${bookingIds.length} booking(s)`);
       } catch (error) {

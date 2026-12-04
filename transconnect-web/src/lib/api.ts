@@ -214,10 +214,13 @@ export async function createReturnBookingOrder(payload: {
   return res.data;
 }
 
-export async function getMyBookings(token: string | null) {
+export async function getMyBookings(token: string | null, bookingIds?: string[]) {
   const headers: any = {};
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await api.get('/bookings/my-bookings', { headers });
+  const res = await api.get('/bookings/my-bookings', {
+    headers,
+    ...(bookingIds ? { params: { ids: bookingIds.join(',') } } : {}),
+  });
   return res.data;
 }
 

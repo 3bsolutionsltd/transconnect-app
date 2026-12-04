@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { CreditCard, Smartphone, CheckCircle, Clock, AlertCircle, Banknote } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useNotificationService } from '@/lib/notificationService';
-import { paymentApi } from '@/lib/api';
+import { authApi, getBookingStatus, getMyBookings, paymentApi } from '@/lib/api';
 
 function PaymentContent() {
   const router = useRouter();
@@ -38,21 +38,62 @@ function PaymentContent() {
       return;
     }
 
+    const selectedIdsParam = searchParams.get('bookingIds');
+    const singleBookingId = searchParams.get('bookingId');
     const booking = searchParams.get('booking');
-    if (booking) {
+    if (selectedIdsParam || singleBookingId) {
+      const selectedIds = selectedIdsParam
+        ? Array.from(new Set(selectedIdsParam.split(',').filter(Boolean)))
+        : [singleBookingId as string];
+      if (selectedIds.length === 0 || selectedIds.length > 10) {
+        setErrorMessage('Select between 1 and 10 bookings for payment.');
+        return;
+      }
+
+      getMyBookings(authApi.getToken(), selectedIds)
+        .then((allBookings: any[]) => {
+          const selectedBookings = selectedIds.map((id) => allBookings.find((item) => item.id === id));
+          if (selectedBookings.some((item) => !item)) {
+            throw new Error('One or more selected bookings could not be found. Return to your bookings and select again.');
+          }
+          if (selectedBookings.some((item) => item.status !== 'PENDING')) {
+            throw new Error('Only pending bookings can be paid. Refresh your bookings and select again.');
+          }
+
+          const firstBooking = selectedBookings[0];
+          const hasMultiple = selectedIds.length > 1;
+          setBookingData({
+            ...firstBooking,
+            ...(hasMultiple ? {
+              bookingIds: selectedIds,
+              bookingOrderIds: Array.from(new Set(
+                selectedBookings.map((item) => item.bookingOrderId).filter(Boolean)
+              )),
+              groupedBookings: selectedBookings,
+            } : {
+              groupedBookings: firstBooking.bookingOrder?.bookings || [firstBooking],
+            }),
+          });
+        })
+        .catch((error: any) => {
+          console.error('Unable to load selected bookings:', error);
+          setErrorMessage(error.message || 'Unable to load the selected bookings. Please return to your bookings and try again.');
+        });
+    } else if (booking) {
       try {
         const parsed = JSON.parse(decodeURIComponent(booking));
 
         // Live check: fetch current booking status from the API
         // (URL param status is stale — set at booking creation time)
-        import('@/lib/api').then(({ getBookingStatus, authApi }) => {
-          getBookingStatus(parsed.id, authApi.getToken())
+        getBookingStatus(parsed.id, authApi.getToken())
             .then((live: any) => {
               if (live?.status === 'CONFIRMED' || live?.status === 'COMPLETED') {
-                const successData = encodeURIComponent(
-                  JSON.stringify({ ...parsed, ...live })
-                );
-                const successParams = new URLSearchParams({ booking: successData });
+                const successParams = new URLSearchParams();
+                if (parsed.payment?.id) successParams.set('paymentId', parsed.payment.id);
+                else {
+                  setBookingData(parsed);
+                  return;
+                }
                 if (returnTo) successParams.set('returnTo', returnTo);
                 router.replace(`/booking-success?${successParams.toString()}`);
               } else {
@@ -60,7 +101,6 @@ function PaymentContent() {
               }
             })
             .catch(() => setBookingData(parsed)); // fallback: show payment page on API error
-        });
       } catch (error) {
         router.push('/search');
       }
@@ -72,10 +112,10 @@ function PaymentContent() {
   useEffect(() => {
     if (!bookingData) return;
     let active = true;
-    const identifiers = bookingData.bookingOrderId
+    const identifiers = Array.isArray(bookingData.bookingIds) && bookingData.bookingIds.length > 1
+      ? { bookingIds: bookingData.bookingIds }
+      : bookingData.bookingOrderId
       ? { bookingOrderId: bookingData.bookingOrderId }
-      : Array.isArray(bookingData.bookingIds) && bookingData.bookingIds.length > 1
-        ? { bookingIds: bookingData.bookingIds }
         : { bookingId: bookingData.id };
     setQuoteLoading(true);
     setQuoteError('');
@@ -123,10 +163,10 @@ function PaymentContent() {
     try {
       // Always initiate through backend so payment method/status is persisted.
       const paymentRequest = {
-        ...(bookingData.bookingOrderId
-          ? { bookingOrderId: bookingData.bookingOrderId }
-          : Array.isArray(bookingData.bookingIds) && bookingData.bookingIds.length > 1
-            ? { bookingIds: bookingData.bookingIds }
+        ...(Array.isArray(bookingData.bookingIds) && bookingData.bookingIds.length > 1
+          ? { bookingIds: bookingData.bookingIds }
+          : bookingData.bookingOrderId
+            ? { bookingOrderId: bookingData.bookingOrderId }
             : { bookingId: bookingData.id as string }),
         method: selectedMethod,
         ...(phoneNumber ? { phoneNumber } : {}),
@@ -150,24 +190,7 @@ function PaymentContent() {
           notificationService.showSuccess('Cash Payment Registered', 'Please pay at the operator office or boarding point.');
 
           setTimeout(() => {
-            const successData = encodeURIComponent(JSON.stringify({
-              ...bookingData,
-              bookingOrderId: response.bookingOrderId || bookingData.bookingOrderId,
-              ...(response.bookings ? { groupedBookings: response.bookings } : {}),
-              ticketSubtotal: feeQuote.subtotal,
-              otherCharges: feeQuote.otherCharges,
-              otherChargeAmount: feeQuote.otherChargeAmount,
-              discountAmount: feeQuote.discountAmount,
-              feeAmount: feeQuote.feeAmount,
-              totalAmount: feeQuote.totalAmount,
-              paymentStatus: 'PENDING',
-              paymentMethod: 'CASH',
-              paymentId: response.paymentId,
-              paymentRef: response.paymentReference,
-              isCashPayment: true,
-              qrCode: response.qrCode || bookingData.qrCode
-            }));
-            const successParams = new URLSearchParams({ booking: successData });
+            const successParams = new URLSearchParams({ paymentId: response.paymentId });
             if (returnTo) successParams.set('returnTo', returnTo);
             router.push(`/booking-success?${successParams.toString()}`);
           }, 1200);
@@ -181,22 +204,7 @@ function PaymentContent() {
           
           // Wait a moment to show success, then redirect
           setTimeout(() => {
-            const successData = encodeURIComponent(JSON.stringify({
-              ...bookingData,
-              bookingOrderId: response.bookingOrderId || bookingData.bookingOrderId,
-              ticketSubtotal: response.feeQuote?.subtotal ?? feeQuote.subtotal,
-              otherCharges: response.feeQuote?.otherCharges ?? feeQuote.otherCharges,
-              otherChargeAmount: response.feeQuote?.otherChargeAmount ?? feeQuote.otherChargeAmount,
-              discountAmount: response.feeQuote?.discountAmount ?? feeQuote.discountAmount,
-              feeAmount: response.feeQuote?.feeAmount ?? feeQuote.feeAmount,
-              totalAmount: response.feeQuote?.totalAmount ?? feeQuote.totalAmount,
-              ...(response.bookings ? { groupedBookings: response.bookings } : {}),
-              paymentStatus: 'COMPLETED',
-              paymentMethod: selectedMethod,
-              paymentId: response.paymentId,
-              qrCode: response.qrCode // Include QR code from payment response
-            }));
-            const successParams = new URLSearchParams({ booking: successData });
+            const successParams = new URLSearchParams({ paymentId: response.paymentId });
             if (returnTo) successParams.set('returnTo', returnTo);
             router.push(`/booking-success?${successParams.toString()}`);
           }, 2000);
@@ -266,10 +274,30 @@ function PaymentContent() {
     }
   };
 
-  if (loading || !bookingData) {
+  const summaryBookings = bookingData?.groupedBookings?.length
+    ? bookingData.groupedBookings
+    : bookingData
+      ? [bookingData]
+      : [];
+
+  if (loading || (!bookingData && !errorMessage)) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+      </div>
+    );
+  }
+
+  if (!bookingData && errorMessage) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center px-4">
+        <Card className="max-w-lg w-full">
+          <CardContent className="py-8 text-center">
+            <AlertCircle className="h-10 w-10 text-red-500 mx-auto" />
+            <p role="alert" className="mt-4 text-gray-800">{errorMessage}</p>
+            <Button className="mt-6" onClick={() => router.push('/bookings')}>Return to bookings</Button>
+          </CardContent>
+        </Card>
       </div>
     );
   }
@@ -290,26 +318,22 @@ function PaymentContent() {
           </CardHeader>
           <CardContent>
             <div className="space-y-3">
-              <div className="flex justify-between">
-                <span className="text-gray-600">Route:</span>
-                <span className="font-medium">{bookingData.route?.origin} → {bookingData.route?.destination}</span>
-              </div>
-              {bookingData.groupedBookings?.map((booking: any) => (
+              {summaryBookings.map((booking: any, index: number) => (
                 <div key={booking.id} className="flex justify-between text-sm">
-                  <span className="text-gray-600">{booking.legType === 'RETURN' ? 'Return' : 'Outbound'} trip:</span>
-                  <span className="font-medium">
-                    {booking.route?.origin} → {booking.route?.destination} · Seat {booking.seatNumber}
+                  <span className="text-gray-600">
+                    {booking.legType === 'RETURN'
+                      ? 'Return trip:'
+                      : summaryBookings.length > 1
+                        ? `Ticket ${index + 1}:`
+                        : 'Trip:'}
+                  </span>
+                  <span className="text-right font-medium">
+                    {booking.route?.origin || bookingData.route?.origin} → {booking.route?.destination || bookingData.route?.destination}
+                    {' · '}{new Date(booking.travelDate).toLocaleDateString()}
+                    {' · Seat '}{booking.seatNumber}
                   </span>
                 </div>
               ))}
-              <div className="flex justify-between">
-                <span className="text-gray-600">Date:</span>
-                <span className="font-medium">{new Date(bookingData.travelDate).toLocaleDateString()}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-gray-600">Seat:</span>
-                <span className="font-medium">{bookingData.seatNumber}</span>
-              </div>
               <div className="flex justify-between">
                 <span className="text-gray-600">Passenger:</span>
                 <span className="font-medium">{user?.firstName} {user?.lastName}</span>
@@ -498,6 +522,15 @@ function PaymentContent() {
             </Button>
           </>
         )}
+
+        <Button
+          type="button"
+          variant="outline"
+          className="mt-3 w-full"
+          onClick={() => router.push('/bookings')}
+        >
+          Back to bookings
+        </Button>
 
         {/* Security Notice */}
         <div className="mt-6 text-center text-sm text-gray-500">

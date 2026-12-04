@@ -52,6 +52,9 @@ export async function createSupportPaymentRequest(
           include: {
             bookings: { select: { id: true, status: true } },
             payment: { select: { id: true, status: true } },
+            payments: {
+              include: { payment: { select: { id: true, status: true } } },
+            },
           },
         },
       },
@@ -82,7 +85,10 @@ export async function createSupportPaymentRequest(
       ) {
         throw new Error('Select every pending booking in the order');
       }
-      if (existingOrder.payment && existingOrder.payment.status !== 'FAILED') {
+      if (
+        (existingOrder.payment && existingOrder.payment.status !== 'FAILED') ||
+        existingOrder.payments.some((link) => link.payment.status !== 'FAILED')
+      ) {
         throw new Error('The booking order already has a payment in progress or completed');
       }
       if (!['PENDING', 'FAILED'].includes(existingOrder.paymentStatus)) {
@@ -155,6 +161,15 @@ export async function createSupportPaymentRequest(
       feeConfig,
       otherChargeConfigs,
       { amount: discountAmount },
+      existingOrder
+        ? {
+            ticketSubtotals: bookings.map((booking) => booking.totalAmount),
+            bookingOrderSubtotals: [existingOrder.totalAmount],
+          }
+        : {
+            ticketSubtotals: bookings.map((booking) => booking.totalAmount),
+            bookingOrderSubtotals: bookings.map((booking) => booking.totalAmount),
+          },
     );
     const previousOrder = existingOrder
       ? {
@@ -218,6 +233,7 @@ export async function createSupportPaymentRequest(
       data: {
         bookingId: bookings[0].id,
         bookingOrderId: order.id,
+        bookingOrders: { create: { bookingOrderId: order.id } },
         userId: passenger.id,
         amount: feeQuote.totalAmount,
         method: PaymentMethod.PESAPAL,

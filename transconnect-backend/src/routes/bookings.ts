@@ -446,6 +446,22 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
           include: {
             bookings: true,
             payment: true,
+            payments: {
+              include: {
+                payment: {
+                  select: {
+                    id: true,
+                    bookingId: true,
+                    bookingOrderId: true,
+                    userId: true,
+                    amount: true,
+                    method: true,
+                    status: true,
+                    reference: true,
+                  },
+                },
+              },
+            },
           },
         },
         route: { select: { operatorId: true } },
@@ -459,10 +475,32 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
     }
 
     const order = booking.bookingOrder;
-    const groupBookings = order?.bookings || [booking];
-    const payment = booking.payment || order?.payment;
-    if (groupBookings.some((item: any) => item.status !== 'PENDING')) {
+    const payment = booking.payment ||
+      order?.payment ||
+      order?.payments.find((link) => link.payment.status === 'PENDING')?.payment;
+    const paymentOrderLinks = payment
+      ? await prisma.paymentBookingOrder.findMany({
+          where: { paymentId: payment.id },
+          select: { bookingOrderId: true },
+        })
+      : [];
+    const confirmationOrderIds = Array.from(new Set([
+      ...(order ? [order.id] : []),
+      ...(payment?.bookingOrderId ? [payment.bookingOrderId] : []),
+      ...paymentOrderLinks.map((link) => link.bookingOrderId),
+    ]));
+    const confirmationBookings = confirmationOrderIds.length > 0
+      ? await prisma.booking.findMany({
+          where: { bookingOrderId: { in: confirmationOrderIds } },
+          include: { route: { select: { operatorId: true } } },
+        })
+      : [booking];
+    if (confirmationBookings.some((item) => item.status !== 'PENDING')) {
       return res.status(400).json({ error: 'Only pending bookings can be confirmed as cash' });
+    }
+    const scopedOperatorIds = access.scopedOperatorIds;
+    if (scopedOperatorIds && confirmationBookings.some((item) => !scopedOperatorIds.includes(item.route.operatorId))) {
+      return res.status(403).json({ error: 'Payment includes bookings outside your operator scope' });
     }
 
     if (payment && payment.method !== 'CASH') {
@@ -472,17 +510,17 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
     const paymentReference = payment?.reference ||
       `CASH-${booking.id.slice(-6).toUpperCase()}-${Date.now().toString().slice(-6)}`;
     const paymentBookingId = payment?.bookingId ||
-      groupBookings.find((item: any) => item.legType === 'OUTBOUND')?.id ||
+      confirmationBookings.find((item) => item.legType === 'OUTBOUND')?.id ||
       booking.id;
 
     await prisma.$transaction(async (tx) => {
-      if (order) {
-        await tx.bookingOrder.update({
-          where: { id: order.id },
+      if (confirmationOrderIds.length > 0) {
+        await tx.bookingOrder.updateMany({
+          where: { id: { in: confirmationOrderIds } },
           data: { paymentStatus: 'COMPLETED' },
         });
         await tx.booking.updateMany({
-          where: { bookingOrderId: order.id, status: 'PENDING' },
+          where: { bookingOrderId: { in: confirmationOrderIds }, status: 'PENDING' },
           data: { status: 'CONFIRMED' },
         });
       } else {
@@ -498,9 +536,12 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
         await tx.payment.create({
           data: {
             bookingId: paymentBookingId,
-            ...(order ? { bookingOrderId: order.id } : {}),
+            ...(confirmationOrderIds.length === 1 ? { bookingOrderId: confirmationOrderIds[0] } : {}),
+            ...(confirmationOrderIds.length > 0
+              ? { bookingOrders: { create: confirmationOrderIds.map((id) => ({ bookingOrderId: id })) } }
+              : {}),
             userId: booking.userId,
-            amount: order?.totalAmount ?? booking.totalAmount,
+            amount: confirmationBookings.reduce((sum, item) => sum + item.totalAmount, 0),
             method: 'CASH',
             status: 'COMPLETED',
             reference: paymentReference,
@@ -525,7 +566,7 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
         userId: booking.userId,
         bookingId: booking.id,
         passengerName: `${booking.user.firstName} ${booking.user.lastName}`,
-        amount: order?.totalAmount ?? booking.totalAmount,
+        amount: payment?.amount ?? confirmationBookings.reduce((sum, item) => sum + item.totalAmount, 0),
         method: 'Cash Payment',
         transactionId: paymentReference,
       });
@@ -725,9 +766,18 @@ router.post('/:bookingId/ledger', authenticateToken, async (req: Request, res: R
 router.get('/my-bookings', authenticateToken, async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user.id;
+    const requestedIds = typeof req.query.ids === 'string'
+      ? Array.from(new Set(req.query.ids.split(',').filter(Boolean)))
+      : undefined;
+    if (requestedIds && (requestedIds.length === 0 || requestedIds.length > 10)) {
+      return res.status(400).json({ error: 'Request between 1 and 10 booking IDs' });
+    }
     
     const bookings = await prisma.booking.findMany({
-      where: { userId },
+      where: {
+        userId,
+        ...(requestedIds ? { id: { in: requestedIds } } : {}),
+      },
       include: {
         route: {
           include: {
@@ -751,7 +801,14 @@ router.get('/my-bookings', authenticateToken, async (req: Request, res: Response
         bookingOrder: {
           include: {
             payment: {
-              select: { amount: true, method: true, status: true, reference: true }
+              select: { id: true, amount: true, method: true, status: true, reference: true }
+            },
+            payments: {
+              include: {
+                payment: {
+                  select: { id: true, amount: true, method: true, status: true, reference: true }
+                }
+              }
             },
             bookings: {
               include: {
@@ -770,6 +827,7 @@ router.get('/my-bookings', authenticateToken, async (req: Request, res: Response
         },
         payment: {
           select: {
+            id: true,
             amount: true,
             method: true,
             status: true,
@@ -1261,6 +1319,13 @@ router.get('/:id', authenticateToken, async (req: Request, res: Response) => {
         bookingOrder: {
           include: {
             payment: true,
+            payments: {
+              include: {
+                payment: {
+                  select: { id: true, amount: true, method: true, status: true, reference: true }
+                }
+              }
+            },
             bookings: true,
           },
         },

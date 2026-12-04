@@ -253,6 +253,147 @@ describe('Payment Integration Tests', () => {
       expect(response.body).toHaveProperty('status', 'PENDING');
     });
 
+    it('should combine complete return orders with a standalone booking', async () => {
+      const route = await prisma.route.findFirst();
+      const returnOrders = await Promise.all(['B1', 'B2'].map(async (seatNumber, index) => {
+        const outboundDate = new Date(`2025-12-0${index * 2 + 6}`);
+        const returnDate = new Date(`2025-12-0${index * 2 + 7}`);
+        const order = await prisma.bookingOrder.create({
+          data: {
+            userId,
+            type: 'RETURN',
+            totalAmount: 30000,
+          },
+        });
+        const bookings = await Promise.all([
+          prisma.booking.create({
+            data: {
+              userId,
+              routeId: route!.id,
+              bookingOrderId: order.id,
+              seatNumber,
+              legType: 'OUTBOUND',
+              travelDate: outboundDate,
+              totalAmount: 15000,
+              qrCode: `QR-${seatNumber}-OUTBOUND`,
+              status: 'PENDING',
+            },
+          }),
+          prisma.booking.create({
+            data: {
+              userId,
+              routeId: route!.id,
+              bookingOrderId: order.id,
+              seatNumber: `${seatNumber}R`,
+              legType: 'RETURN',
+              travelDate: returnDate,
+              totalAmount: 15000,
+              qrCode: `QR-${seatNumber}-RETURN`,
+              status: 'PENDING',
+            },
+          }),
+        ]);
+        return { order, bookings };
+      }));
+      const standaloneBooking = await prisma.booking.create({
+        data: {
+          userId,
+          routeId: route!.id,
+          seatNumber: 'B3',
+          travelDate: new Date('2025-12-10'),
+          totalAmount: 15000,
+          qrCode: 'QR-B3-STANDALONE',
+          status: 'PENDING',
+        },
+      });
+      const selectedBookingIds = [
+        ...returnOrders.flatMap(({ bookings }) => bookings.map((booking) => booking.id)),
+        standaloneBooking.id,
+      ];
+
+      const quote = await request(app)
+        .post('/api/payments/quote')
+        .set('Authorization', `Bearer ${authToken}`)
+        .send({ bookingIds: selectedBookingIds, method: 'CASH' })
+        .expect(200);
+      expect(quote.body.subtotal).toBe(75000);
+
+      const response = await request(app)
+        .post('/api/payments/initiate')
+        .set('Authorization', `Bearer ${authToken}`)
+        .send({
+          bookingIds: selectedBookingIds,
+          method: 'CASH',
+        })
+        .expect(200);
+
+      expect(response.body.bookingOrderIds).toEqual(
+        expect.arrayContaining(returnOrders.map(({ order }) => order.id))
+      );
+      expect(response.body.bookingOrderIds).toHaveLength(3);
+      expect(response.body.bookings).toHaveLength(5);
+      expect(response.body.amount).toBe(quote.body.totalAmount);
+      const retryResponse = await request(app)
+        .post('/api/payments/initiate')
+        .set('Authorization', `Bearer ${authToken}`)
+        .send({ bookingIds: selectedBookingIds, method: 'CASH' })
+        .expect(200);
+      expect(retryResponse.body.paymentId).toBe(response.body.paymentId);
+
+      const payment = await prisma.payment.findUnique({
+        where: { id: response.body.paymentId },
+        include: { bookingOrders: true },
+      });
+      expect(payment?.bookingOrderId).toBeNull();
+      expect(payment?.bookingOrders.map((link) => link.bookingOrderId)).toEqual(
+        expect.arrayContaining(returnOrders.map(({ order }) => order.id))
+      );
+      const preservedBookings = await prisma.booking.findMany({
+        where: { id: { in: selectedBookingIds } },
+      });
+      const preservedOrderIds = new Map(preservedBookings.map((booking) => [booking.id, booking.bookingOrderId]));
+      for (const { order, bookings } of returnOrders) {
+        for (const booking of bookings) {
+          expect(preservedOrderIds.get(booking.id)).toBe(order.id);
+        }
+      }
+    });
+
+    it('should reject a selection missing tickets from an existing order', async () => {
+      const route = await prisma.route.findFirst();
+      const order = await prisma.bookingOrder.create({
+        data: {
+          userId,
+          type: 'RETURN',
+          totalAmount: 30000,
+        },
+      });
+      const orderBookings = await Promise.all(['C1', 'C2'].map((seatNumber, index) =>
+        prisma.booking.create({
+          data: {
+              userId,
+              routeId: route!.id,
+              bookingOrderId: order.id,
+              seatNumber,
+              legType: index === 0 ? 'OUTBOUND' : 'RETURN',
+              travelDate: new Date(`2025-12-1${index}`),
+              totalAmount: 15000,
+              qrCode: `QR-${seatNumber}`,
+              status: 'PENDING',
+          },
+        })
+      ));
+
+      await request(app)
+        .post('/api/payments/initiate')
+        .set('Authorization', `Bearer ${authToken}`)
+        .send({
+          bookingIds: [orderBookings[0].id],
+          method: 'CASH',
+        })
+        .expect(400);
+    });
+
     it('should initiate cash payment', async () => {
       // Create another booking for this test
       const route = await prisma.route.findFirst();

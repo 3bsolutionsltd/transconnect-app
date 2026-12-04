@@ -8,6 +8,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { Container, Heading, Lead, Section, StyledButton, StyledCard } from '@/components/styled';
 import PortalFooter from '@/components/PortalFooter';
 import TransConnectLogo from '@/components/branding/TransConnectLogo';
+import { paymentApi } from '@/lib/api';
 
 function BookingSuccessContent() {
   const searchParams = useSearchParams();
@@ -18,7 +19,39 @@ function BookingSuccessContent() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const paymentId = searchParams.get('paymentId');
     const bookingData = searchParams.get('booking');
+    let active = true;
+
+    if (paymentId) {
+      paymentApi.getStatus(paymentId)
+        .then((result) => {
+          if (!active || !result.booking) return;
+          const quote = result.feeQuote || {};
+          setBooking({
+            ...result.booking,
+            groupedBookings: result.bookings || [],
+            paymentStatus: result.status,
+            paymentMethod: result.method,
+            isCashPayment: result.method === 'CASH',
+            paymentId: result.paymentId,
+            ticketSubtotal: quote.subtotal,
+            otherCharges: quote.otherCharges || [],
+            discountAmount: quote.discountAmount || 0,
+            feeAmount: quote.feeAmount || 0,
+            totalAmount: quote.totalAmount ?? result.amount,
+          });
+        })
+        .catch((error) => {
+          console.error('Unable to load payment confirmation:', error);
+          if (active) setBooking(null);
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+      return () => { active = false; };
+    }
+
     if (bookingData) {
       try {
         const parsedBooking = JSON.parse(decodeURIComponent(bookingData));
@@ -31,6 +64,7 @@ function BookingSuccessContent() {
       router.push('/search');
     }
     setLoading(false);
+    return () => { active = false; };
   }, [searchParams, router]);
 
   useEffect(() => {

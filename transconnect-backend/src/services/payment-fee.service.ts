@@ -1,4 +1,4 @@
-import { BookingAdjustmentType, PaymentMethod } from '@prisma/client';
+import { BookingAdjustmentType, BookingChargeApplicationScope, PaymentMethod } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 
 export interface PaymentFeeQuote {
@@ -18,11 +18,17 @@ type OtherChargeConfig = {
   id: string;
   name: string;
   amountType: BookingAdjustmentType;
+  applicationScope?: BookingChargeApplicationScope;
   value: number;
   enabled: boolean;
 };
 
 type PaymentDiscount = { amount?: number };
+
+export interface PaymentChargeBases {
+  ticketSubtotals?: number[];
+  bookingOrderSubtotals?: number[];
+}
 
 export const calculateDiscountAmount = (
   subtotal: number,
@@ -51,6 +57,7 @@ export const calculatePaymentFeeQuote = (
   config: { enabled: boolean; percentageFee: number; fixedFee: number } | null,
   otherChargeConfigs: OtherChargeConfig[] = [],
   discount: PaymentDiscount = {},
+  chargeBases: PaymentChargeBases = {},
 ): PaymentFeeQuote => {
   if (!Number.isFinite(subtotal) || subtotal < 0) {
     throw new Error('Payment subtotal must be a non-negative number');
@@ -65,15 +72,25 @@ export const calculatePaymentFeeQuote = (
   const fixedFee = config?.enabled ? config.fixedFee : 0;
   const otherCharges = otherChargeConfigs
     .filter((charge) => charge.enabled)
-    .map((charge) => ({
-      id: charge.id,
-      name: charge.name,
-      amount: Math.round(
-        charge.amountType === BookingAdjustmentType.PERCENTAGE
-          ? roundedSubtotal * charge.value / 100
-          : charge.value
-      ),
-    }))
+    .map((charge) => {
+      const configuredBases = charge.applicationScope === BookingChargeApplicationScope.PER_TICKET
+        ? chargeBases.ticketSubtotals
+        : charge.applicationScope === BookingChargeApplicationScope.PER_CHECKOUT
+          ? [roundedSubtotal]
+          : chargeBases.bookingOrderSubtotals;
+      const bases = configuredBases?.length ? configuredBases : [roundedSubtotal];
+      const amount = bases.reduce((sum, base) => {
+        if (!Number.isFinite(base) || base < 0) {
+          throw new Error('Payment charge bases must be non-negative numbers');
+        }
+        return sum + Math.round(
+          charge.amountType === BookingAdjustmentType.PERCENTAGE
+            ? Math.round(base) * charge.value / 100
+            : charge.value
+        );
+      }, 0);
+      return { id: charge.id, name: charge.name, amount };
+    })
     .filter((charge) => charge.amount > 0);
   const otherChargeAmount = otherCharges.reduce((sum, charge) => sum + charge.amount, 0);
   const feeBaseAmount = roundedSubtotal - discountAmount + otherChargeAmount;
@@ -97,10 +114,11 @@ export const getPaymentFeeQuote = async (
   method: PaymentMethod,
   subtotal: number,
   discount: PaymentDiscount = {},
+  chargeBases: PaymentChargeBases = {},
 ) => {
   const [config, otherChargeConfigs] = await Promise.all([
     prisma.paymentFeeConfig.findUnique({ where: { method } }),
     prisma.bookingOtherChargeConfig.findMany({ where: { enabled: true }, orderBy: { createdAt: 'asc' } }),
   ]);
-  return calculatePaymentFeeQuote(method, subtotal, config, otherChargeConfigs, discount);
+  return calculatePaymentFeeQuote(method, subtotal, config, otherChargeConfigs, discount, chargeBases);
 };

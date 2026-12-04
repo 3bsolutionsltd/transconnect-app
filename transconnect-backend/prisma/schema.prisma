@@ -367,6 +367,7 @@ model BookingOrder {
   user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   bookings Booking[]
   payment  Payment?
+  payments PaymentBookingOrder[]
 
   @@index([userId, createdAt])
   @@map("booking_orders")
@@ -469,10 +470,24 @@ model Payment {
   // Relations
   booking      Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   bookingOrder BookingOrder? @relation(fields: [bookingOrderId], references: [id], onDelete: SetNull)
+  bookingOrders PaymentBookingOrder[]
   user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   webhookLogs  WebhookLog[]
 
   @@map("payments")
+}
+
+model PaymentBookingOrder {
+  paymentId      String   @map("payment_id")
+  bookingOrderId String   @map("booking_order_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  payment      Payment      @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  bookingOrder BookingOrder @relation(fields: [bookingOrderId], references: [id], onDelete: Cascade)
+
+  @@id([paymentId, bookingOrderId])
+  @@unique([bookingOrderId])
+  @@map("payment_booking_orders")
 }
 
 model PaymentFeeConfig {
@@ -493,15 +508,22 @@ enum BookingAdjustmentType {
   PERCENTAGE
 }
 
+enum BookingChargeApplicationScope {
+  PER_TICKET
+  PER_BOOKING_ORDER
+  PER_CHECKOUT
+}
+
 model BookingOtherChargeConfig {
-  id          String                @id @default(cuid())
-  name        String
-  amountType  BookingAdjustmentType @map("amount_type")
-  value       Float
-  enabled     Boolean               @default(true)
-  updatedById String?               @map("updated_by_id")
-  createdAt   DateTime              @default(now()) @map("created_at")
-  updatedAt   DateTime              @updatedAt @map("updated_at")
+  id                String                       @id @default(cuid())
+  name              String
+  amountType        BookingAdjustmentType        @map("amount_type")
+  applicationScope  BookingChargeApplicationScope @default(PER_BOOKING_ORDER) @map("application_scope")
+  value             Float
+  enabled           Boolean                      @default(true)
+  updatedById       String?                      @map("updated_by_id")
+  createdAt         DateTime                     @default(now()) @map("created_at")
+  updatedAt         DateTime                     @updatedAt @map("updated_at")
 
   @@map("booking_other_charge_configs")
 }

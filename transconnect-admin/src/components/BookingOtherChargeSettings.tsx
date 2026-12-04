@@ -4,6 +4,7 @@ type BookingCharge = {
   id: string;
   name: string;
   amountType: 'FIXED' | 'PERCENTAGE';
+  applicationScope: 'PER_TICKET' | 'PER_BOOKING_ORDER' | 'PER_CHECKOUT';
   value: number;
   enabled: boolean;
 };
@@ -17,6 +18,7 @@ export default function BookingOtherChargeSettings() {
   const [draft, setDraft] = useState<ChargeDraft>({
     name: '',
     amountType: 'FIXED',
+    applicationScope: 'PER_BOOKING_ORDER',
     value: 0,
     enabled: true,
   });
@@ -84,7 +86,7 @@ export default function BookingOtherChargeSettings() {
         body: JSON.stringify(draft),
       });
       setCharges((current) => [...current, payload.charge]);
-      setDraft({ name: '', amountType: 'FIXED', value: 0, enabled: true });
+      setDraft({ name: '', amountType: 'FIXED', applicationScope: 'PER_BOOKING_ORDER', value: 0, enabled: true });
       setMessage('Booking charge added.');
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : 'Unable to add booking charge');
@@ -115,8 +117,8 @@ export default function BookingOtherChargeSettings() {
       <div>
         <h2 className="text-2xl font-bold text-gray-900">Other booking charges</h2>
         <p className="mt-2 text-sm text-gray-600">
-          These global charges apply once per booking order and are separate from payment-method fees.
-          Percentage charges use the ticket fare subtotal; discounts reduce ticket fares only.
+          Set each charge to apply per ticket, per booking order, or once per checkout. Per booking order is the default, so a return trip is charged once.
+          Payment-method fees remain separate and apply once per payment. Percentage charges use ticket fares; discounts reduce ticket fares only.
         </p>
       </div>
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
@@ -124,7 +126,7 @@ export default function BookingOtherChargeSettings() {
 
       <div className="space-y-3">
         {charges.map((charge) => (
-          <div key={charge.id} className="grid gap-3 rounded-xl border border-gray-200 bg-white p-4 sm:grid-cols-[1.4fr_1fr_1fr_auto_auto] sm:items-end">
+          <div key={charge.id} className="grid gap-3 rounded-xl border border-gray-200 bg-white p-4 sm:grid-cols-[1.4fr_1fr_1.2fr_1fr_auto_auto] sm:items-end">
             <label className="text-sm font-medium text-gray-700">
               Charge name
               <input
@@ -147,6 +149,20 @@ export default function BookingOtherChargeSettings() {
               >
                 <option value="FIXED">Fixed UGX</option>
                 <option value="PERCENTAGE">Percentage</option>
+              </select>
+            </label>
+            <label className="text-sm font-medium text-gray-700">
+              Applies per
+              <select
+                value={charge.applicationScope}
+                onChange={(event) => setCharges((current) => current.map((item) =>
+                  item.id === charge.id ? { ...item, applicationScope: event.target.value as BookingCharge['applicationScope'] } : item
+                ))}
+                className="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2"
+              >
+                <option value="PER_TICKET">Ticket</option>
+                <option value="PER_BOOKING_ORDER">Booking order</option>
+                <option value="PER_CHECKOUT">Checkout</option>
               </select>
             </label>
             <label className="text-sm font-medium text-gray-700">
@@ -185,7 +201,7 @@ export default function BookingOtherChargeSettings() {
         ))}
       </div>
 
-      <form onSubmit={createCharge} className="grid gap-3 rounded-xl border border-dashed border-gray-300 bg-gray-50 p-4 sm:grid-cols-[1.4fr_1fr_1fr_auto] sm:items-end">
+      <form onSubmit={createCharge} className="grid gap-3 rounded-xl border border-dashed border-gray-300 bg-gray-50 p-4 sm:grid-cols-[1.4fr_1fr_1.2fr_1fr_auto] sm:items-end">
         <label className="text-sm font-medium text-gray-700">
           New charge name
           <input
@@ -205,6 +221,18 @@ export default function BookingOtherChargeSettings() {
           >
             <option value="FIXED">Fixed UGX</option>
             <option value="PERCENTAGE">Percentage</option>
+          </select>
+        </label>
+        <label className="text-sm font-medium text-gray-700">
+          Applies per
+          <select
+            value={draft.applicationScope}
+            onChange={(event) => setDraft((current) => ({ ...current, applicationScope: event.target.value as ChargeDraft['applicationScope'] }))}
+            className="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2"
+          >
+            <option value="PER_TICKET">Ticket</option>
+            <option value="PER_BOOKING_ORDER">Booking order</option>
+            <option value="PER_CHECKOUT">Checkout</option>
           </select>
         </label>
         <label className="text-sm font-medium text-gray-700">

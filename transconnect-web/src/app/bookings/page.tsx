@@ -14,6 +14,27 @@ import toast from 'react-hot-toast';
 import { Container, Heading, Section } from '@/components/styled';
 import OperatorLogoBadge from '@/components/branding/OperatorLogoBadge';
 
+type BookingPaymentSummary = {
+  id?: string;
+  method?: string;
+  status?: string;
+};
+
+type PaymentSelectionBooking = {
+  id: string;
+  status?: string;
+  bookingOrderId?: string | null;
+  payment?: BookingPaymentSummary | null;
+  paymentMethod?: string;
+  isCashPayment?: boolean;
+  bookingOrder?: {
+    id?: string;
+    payment?: BookingPaymentSummary | null;
+    payments?: Array<{ payment: BookingPaymentSummary }>;
+    bookings?: Array<{ id: string; status?: string }>;
+  } | null;
+};
+
 export default function BookingsPage() {
   const CASH_EXPIRY_GRACE_HOURS = 2;
   const PAGE_SIZE = 5;
@@ -112,9 +133,19 @@ export default function BookingsPage() {
     }
   };
 
-  const isCashBooking = (booking: any) => {
-    return booking?.payment?.method === 'CASH' ||
-      booking?.bookingOrder?.payment?.method === 'CASH' ||
+  const getBookingPayments = (booking: PaymentSelectionBooking) => [
+    booking?.payment,
+    booking?.bookingOrder?.payment,
+    ...(booking?.bookingOrder?.payments || []).map((link) => link.payment),
+  ].filter((payment): payment is BookingPaymentSummary => Boolean(payment));
+
+  const getActivePayment = (booking: PaymentSelectionBooking) => {
+    const payments = getBookingPayments(booking);
+    return payments.find((payment) => payment.status === 'PENDING' || payment.status === 'COMPLETED') || payments[0];
+  };
+
+  const isCashBooking = (booking: PaymentSelectionBooking) => {
+    return getActivePayment(booking)?.method === 'CASH' ||
       booking?.paymentMethod === 'CASH' ||
       booking?.isCashPayment === true;
   };
@@ -333,16 +364,15 @@ export default function BookingsPage() {
   };
 
   const handlePayNow = (booking: any) => {
-    // Navigate to payment page with booking data
-    const bookingData = encodeURIComponent(JSON.stringify(booking));
-    window.location.href = `/payment?booking=${bookingData}`;
+    window.location.href = `/payment?bookingId=${encodeURIComponent(booking.id)}`;
   };
 
   const handleCheckStatus = async (booking: any) => {
-    if (!booking.payment?.id) return;
+    const payment = getActivePayment(booking);
+    if (!payment?.id) return;
     setCheckingStatusId(booking.id);
     try {
-      const result = await paymentApi.getStatus(booking.payment.id);
+      const result = await paymentApi.getStatus(payment.id);
       if (result.status === 'COMPLETED') {
         setBookings(prev => prev.map(b =>
           b.id === booking.id ? { ...b, status: 'CONFIRMED' } : b
@@ -378,11 +408,10 @@ export default function BookingsPage() {
   };
 
   const canSelectForBulkPayment = (booking: any) => {
-    const paymentStatus = booking?.bookingOrder?.payment?.status || booking?.payment?.status;
+    const payments = getBookingPayments(booking);
     const groupBookings = booking?.bookingOrder?.bookings;
     return canPayBooking(booking) &&
-      paymentStatus !== 'PENDING' &&
-      paymentStatus !== 'COMPLETED' &&
+      !payments.some((payment: any) => payment.status === 'PENDING' || payment.status === 'COMPLETED') &&
       (!Array.isArray(groupBookings) || groupBookings.every((item: any) => item.status === 'PENDING'));
   };
 
@@ -390,17 +419,8 @@ export default function BookingsPage() {
     const groupIds = getPaymentGroupIds(booking);
     if (groupIds.every((id) => selectedBookingIds.includes(id))) return true;
 
-    const selectedBookings = bookings.filter((item) => selectedBookingIds.includes(item.id));
-    const selectedOrderIds = new Set(
-      selectedBookings.map((item) => item.bookingOrderId).filter(Boolean)
-    );
-    const selectedUngrouped = selectedBookings.some((item) => !item.bookingOrderId);
-    const bookingOrderId = booking.bookingOrderId || booking.bookingOrder?.id;
-    const groupConflict = bookingOrderId
-      ? selectedUngrouped || (selectedOrderIds.size > 0 && !selectedOrderIds.has(bookingOrderId))
-      : selectedOrderIds.size > 0;
     const newIds = groupIds.filter((id) => !selectedBookingIds.includes(id));
-    return !groupConflict && selectedBookingIds.length + newIds.length <= 10;
+    return selectedBookingIds.length + newIds.length <= 10;
   };
 
   const togglePaymentGroup = (booking: any) => {
@@ -419,26 +439,7 @@ export default function BookingsPage() {
       return;
     }
 
-    const firstBooking = selectedBookings[0];
-    const orderId = firstBooking.bookingOrderId || firstBooking.bookingOrder?.id;
-    const bookingData = orderId
-      ? {
-          ...firstBooking,
-          bookingOrderId: orderId,
-          totalAmount: firstBooking.bookingOrder?.totalAmount ?? selectedBookings.reduce((sum, item) => sum + Number(item.totalAmount || 0), 0),
-          groupedBookings: firstBooking.bookingOrder?.bookings || selectedBookings,
-        }
-      : selectedBookings.length === 1
-        ? firstBooking
-        : {
-            ...firstBooking,
-            bookingIds: selectedBookingIds,
-            totalAmount: selectedBookings.reduce((sum, item) => sum + Number(item.totalAmount || 0), 0),
-            groupedBookings: selectedBookings,
-          };
-    const params = new URLSearchParams({
-      booking: encodeURIComponent(JSON.stringify(bookingData)),
-    });
+    const params = new URLSearchParams({ bookingIds: selectedBookingIds.join(',') });
     window.location.href = `/payment?${params.toString()}`;
   };
 
@@ -632,7 +633,7 @@ export default function BookingsPage() {
         </div>
 
         <p className="mb-3 text-xs text-gray-600">
-          Select pending online tickets to pay together (up to 10). Tickets already in an order are selected as a complete group.
+          Select pending online tickets to pay together (up to 10). Existing orders are selected as complete groups; separate orders can be combined.
         </p>
         {selectionError && (
           <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
@@ -699,6 +700,7 @@ export default function BookingsPage() {
                     const paymentGroupIds = getPaymentGroupIds(booking);
                     const isPaymentGroupSelected = paymentGroupIds.every((id) => selectedBookingIds.includes(id));
                     const canSelect = canSelectForBulkPayment(booking) && canAddPaymentGroup(booking);
+                    const paymentForBooking = getActivePayment(booking);
 
                     return (
                       <tr
@@ -783,7 +785,7 @@ export default function BookingsPage() {
                               </Button>
                             )}
 
-                            {booking.status === 'PENDING' && booking.payment?.id && !isCashBooking(booking) && (
+                            {booking.status === 'PENDING' && paymentForBooking?.id && !isCashBooking(booking) && (
                               <Button
                                 onClick={() => handleCheckStatus(booking)}
                                 disabled={checkingStatusId === booking.id}

@@ -4,11 +4,12 @@ import React, { useEffect, useState } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import Header from '@/components/Header';
 import PortalFooter from '@/components/PortalFooter';
-import { Calendar, Clock, Download, Mail, MapPin, Phone, QrCode, Share2 } from 'lucide-react';
+import { Download, Mail, MapPin, Phone, QrCode, Share2 } from 'lucide-react';
 import Link from 'next/link';
-import { Container, Section, StyledCard, StyledButton, Badge } from '@/components/styled';
+import { Container, StyledCard, Badge } from '@/components/styled';
 import TransConnectLogo from '@/components/branding/TransConnectLogo';
 import OperatorLogoBadge from '@/components/branding/OperatorLogoBadge';
+import { paymentApi } from '@/lib/api';
 
 interface BookingDetails {
   id: string;
@@ -18,7 +19,13 @@ interface BookingDetails {
   totalAmount: number;
   serviceClassName?: string | null;
   serviceClassFare?: number | null;
-  bookingDate: string;
+  createdAt: string;
+  bookingOrderId?: string | null;
+  bookingOrder?: {
+    totalAmount: number;
+    payment?: BookingPayment | null;
+    payments?: Array<{ payment: BookingPayment }>;
+  } | null;
   qrCode?: string;
   route: {
     id: string;
@@ -44,12 +51,26 @@ interface BookingDetails {
     email: string;
     phone: string;
   };
-  payment?: {
-    status: string;
-    method: string;
-    reference: string;
-    paidAt: string;
-  };
+  payment?: BookingPayment | null;
+}
+
+interface BookingPayment {
+  id?: string;
+  status: string;
+  method: string;
+  reference?: string;
+  paidAt?: string | null;
+  amount?: number;
+}
+
+interface PaymentQuote {
+  method: string;
+  subtotal: number;
+  otherCharges: Array<{ id: string; name: string; amount: number }>;
+  otherChargeAmount: number;
+  discountAmount: number;
+  feeAmount: number;
+  totalAmount: number;
 }
 
 export default function BookingDetailsPage() {
@@ -58,8 +79,21 @@ export default function BookingDetailsPage() {
   const [booking, setBooking] = useState<BookingDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [paymentQuote, setPaymentQuote] = useState<PaymentQuote | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
 
   const bookingId = params?.id as string;
+  const bookingPayments = [
+    booking?.payment,
+    booking?.bookingOrder?.payment,
+    ...(booking?.bookingOrder?.payments || []).map((link) => link.payment),
+  ].filter((payment): payment is BookingPayment => Boolean(payment));
+  const activePayment = bookingPayments.find(
+    (payment) => payment.status === 'PENDING' || payment.status === 'COMPLETED'
+  ) || bookingPayments[0];
+  const paymentMethod = activePayment?.method || 'PESAPAL';
 
   const parseAmenities = (rawAmenities: unknown): string[] => {
     if (!rawAmenities) return [];
@@ -97,6 +131,40 @@ export default function BookingDetailsPage() {
   useEffect(() => {
     fetchBookingDetails();
   }, [bookingId]);
+
+  useEffect(() => {
+    if (!booking || booking.status !== 'PENDING' || activePayment?.status === 'COMPLETED') {
+      setPaymentQuote(null);
+      setQuoteError(null);
+      return;
+    }
+
+    let active = true;
+    setQuoteLoading(true);
+    setQuoteError(null);
+    const identifiers = booking.bookingOrderId
+      ? { bookingOrderId: booking.bookingOrderId }
+      : { bookingId: booking.id };
+    paymentApi.quote({ ...identifiers, method: paymentMethod })
+      .then((quote) => {
+        if (active) setPaymentQuote(quote);
+      })
+      .catch((quoteRequestError: any) => {
+        if (!active) return;
+        setPaymentQuote(null);
+        setQuoteError(
+          quoteRequestError.response?.data?.error ||
+          'Unable to calculate the current payment total.'
+        );
+      })
+      .finally(() => {
+        if (active) setQuoteLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [booking, activePayment?.status, paymentMethod, quoteAttempt]);
 
   const fetchBookingDetails = async () => {
     try {
@@ -169,9 +237,23 @@ export default function BookingDetailsPage() {
         ? 'warning'
         : 'error';
   const isBookingConfirmed = booking.status === 'CONFIRMED' || booking.status === 'COMPLETED';
-  const isPaymentConfirmed = booking.payment?.status === 'COMPLETED';
+  const isPaymentConfirmed = activePayment?.status === 'COMPLETED';
   const busModel = booking.route?.bus?.model || 'Standard Bus';
   const routeAmenities = parseAmenities(booking.route?.bus?.amenities).slice(0, 4);
+  const bookingTotal = Number(booking.bookingOrder?.totalAmount ?? booking.totalAmount);
+  const bookedAt = new Date(booking.createdAt);
+  const bookedOn = Number.isNaN(bookedAt.getTime())
+    ? 'Date unavailable'
+    : bookedAt.toLocaleDateString();
+  const departure = new Date(booking.travelDate);
+  const [departureHours, departureMinutes] = (booking.route.departureTime || '00:00').split(':').map(Number);
+  departure.setHours(departureHours, departureMinutes, 0, 0);
+  const canContinueToPayment =
+    booking.status === 'PENDING' &&
+    !isPaymentConfirmed &&
+    activePayment?.method !== 'CASH' &&
+    departure.getTime() > Date.now();
+  const paymentUrl = `/payment?bookingId=${encodeURIComponent(booking.id)}`;
 
   return (
     <div className="min-h-screen bg-[#f5f8fe]">
@@ -207,7 +289,7 @@ export default function BookingDetailsPage() {
                 </div>
                 <div className="text-right text-xs">
                   <p className="uppercase">Booked On</p>
-                  <p className="text-sm font-semibold">{new Date(booking.bookingDate).toLocaleDateString()}</p>
+                  <p className="text-sm font-semibold">{bookedOn}</p>
                 </div>
               </div>
             </StyledCard>
@@ -282,18 +364,61 @@ export default function BookingDetailsPage() {
             <StyledCard hover={false} className="!p-0 overflow-hidden">
               <div className="px-5 py-4 border-b border-[#ebf1f8]"><h3 className="text-2xl font-black text-[#14263f]">Payment Summary</h3></div>
               <div className="p-5 divide-y divide-[#edf2f9]">
-                <div className="py-2 flex justify-between text-sm"><span className="text-[#8ca4c4]">Ticket Price</span><span className="font-semibold">UGX {booking.totalAmount.toLocaleString()}</span></div>
-                <div className="py-2 flex justify-between text-sm"><span className="text-[#8ca4c4]">Service Fee</span><span className="font-semibold">UGX 2,000</span></div>
-                <div className="py-2 flex justify-between text-2xl font-black text-[#0f8c6b]">
-                  <span>{isPaymentConfirmed ? 'Total Paid' : 'Amount Due'}</span>
-                  <span>UGX {booking.totalAmount.toLocaleString()}</span>
+                <div className="py-2 flex justify-between text-sm">
+                  <span className="text-[#8ca4c4]">{booking.bookingOrderId ? 'Booking order subtotal' : 'Ticket Price'}</span>
+                  <span className="font-semibold">UGX {Number(paymentQuote?.subtotal ?? bookingTotal).toLocaleString()}</span>
                 </div>
-                {booking.payment && (
-                  <div className="py-2 text-xs text-[#0f8c6b]">
-                    {isPaymentConfirmed ? 'Paid' : 'Payment pending'} via {booking.payment.method} • Ref: {booking.payment.reference}
+                {paymentQuote?.discountAmount ? (
+                  <div className="py-2 flex justify-between text-sm">
+                    <span className="text-[#8ca4c4]">Discount</span>
+                    <span className="font-semibold">− UGX {paymentQuote.discountAmount.toLocaleString()}</span>
+                  </div>
+                ) : null}
+                {paymentQuote?.otherCharges.map((charge) => (
+                  <div key={charge.id} className="py-2 flex justify-between text-sm">
+                    <span className="text-[#8ca4c4]">{charge.name}</span>
+                    <span className="font-semibold">UGX {charge.amount.toLocaleString()}</span>
+                  </div>
+                ))}
+                {paymentQuote && paymentQuote.feeAmount > 0 && (
+                  <div className="py-2 flex justify-between text-sm">
+                    <span className="text-[#8ca4c4]">{paymentQuote.method} fee</span>
+                    <span className="font-semibold">UGX {paymentQuote.feeAmount.toLocaleString()}</span>
                   </div>
                 )}
+                {quoteLoading && <p className="py-2 text-sm text-[#6f86a7]">Updating payment total…</p>}
+                {quoteError && (
+                  <div className="py-2 text-sm text-red-700" role="alert">
+                    {quoteError}{' '}
+                    <button
+                      type="button"
+                      onClick={() => setQuoteAttempt((attempt) => attempt + 1)}
+                      className="font-semibold underline"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+                <div className="py-2 flex justify-between text-2xl font-black text-[#0f8c6b]">
+                  <span>{isPaymentConfirmed ? 'Total Paid' : 'Amount Due'}</span>
+                  <span>
+                    {isPaymentConfirmed
+                      ? `UGX ${Number(activePayment?.amount ?? bookingTotal).toLocaleString()}`
+                      : paymentQuote
+                        ? `UGX ${paymentQuote.totalAmount.toLocaleString()}`
+                        : quoteLoading
+                          ? 'Calculating…'
+                          : '—'}
+                  </span>
+                </div>
               </div>
+              {canContinueToPayment && (
+                <div className="px-5 pb-5">
+                  <Link href={paymentUrl} className="btn-primary w-full text-center block">
+                    Continue to payment
+                  </Link>
+                </div>
+              )}
             </StyledCard>
           </main>
 

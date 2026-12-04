@@ -1,4 +1,4 @@
-import { BookingAdjustmentType, PaymentMethod } from '@prisma/client';
+import { BookingAdjustmentType, BookingChargeApplicationScope, PaymentMethod } from '@prisma/client';
 import { calculateDiscountAmount, calculatePaymentFeeQuote } from '../services/payment-fee.service';
 
 describe('calculatePaymentFeeQuote', () => {
@@ -35,6 +35,23 @@ describe('calculatePaymentFeeQuote', () => {
     }).feeAmount).toBe(0);
   });
 
+  it('applies the fixed service fee once to a combined payment subtotal', () => {
+    const combinedQuote = calculatePaymentFeeQuote(PaymentMethod.PESAPAL, 45000, {
+      enabled: true,
+      percentageFee: 3.5,
+      fixedFee: 1000,
+    });
+
+    expect(combinedQuote.feeAmount).toBe(2575);
+    expect(combinedQuote.feeAmount).toBeLessThan(
+      calculatePaymentFeeQuote(PaymentMethod.PESAPAL, 15000, {
+        enabled: true,
+        percentageFee: 3.5,
+        fixedFee: 1000,
+      }).feeAmount * 3
+    );
+  });
+
   it('rejects invalid subtotals', () => {
     expect(() => calculatePaymentFeeQuote(PaymentMethod.CASH, -1, null)).toThrow('non-negative');
     expect(() => calculatePaymentFeeQuote(PaymentMethod.CASH, Number.NaN, null)).toThrow('non-negative');
@@ -67,6 +84,50 @@ describe('calculatePaymentFeeQuote', () => {
       feeAmount: 1840,
       totalAmount: 25840,
     });
+  });
+
+  it('applies booking charges at their configured ticket, order, or checkout scope', () => {
+    const charges = [
+      {
+        id: 'fixed',
+        name: 'Fixed charge',
+        amountType: BookingAdjustmentType.FIXED,
+        applicationScope: BookingChargeApplicationScope.PER_BOOKING_ORDER,
+        value: 1000,
+        enabled: true,
+      },
+      {
+        id: 'per-ticket',
+        name: 'Per ticket charge',
+        amountType: BookingAdjustmentType.FIXED,
+        applicationScope: BookingChargeApplicationScope.PER_TICKET,
+        value: 200,
+        enabled: true,
+      },
+      {
+        id: 'per-checkout',
+        name: 'Checkout charge',
+        amountType: BookingAdjustmentType.FIXED,
+        applicationScope: BookingChargeApplicationScope.PER_CHECKOUT,
+        value: 500,
+        enabled: true,
+      },
+    ];
+
+    const quote = calculatePaymentFeeQuote(
+      PaymentMethod.CASH,
+      35000,
+      null,
+      charges,
+      {},
+      {
+        ticketSubtotals: [15000, 10000, 10000],
+        bookingOrderSubtotals: [25000, 10000],
+      },
+    );
+
+    expect(quote.otherCharges.map((charge) => charge.amount)).toEqual([2000, 600, 500]);
+    expect(quote.otherChargeAmount).toBe(3100);
   });
 
   it('calculates fixed and percentage discounts and rejects excessive discounts', () => {

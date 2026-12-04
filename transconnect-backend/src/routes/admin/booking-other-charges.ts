@@ -1,4 +1,4 @@
-import { BookingAdjustmentType } from '@prisma/client';
+import { BookingAdjustmentType, BookingChargeApplicationScope } from '@prisma/client';
 import { Router, Request, Response } from 'express';
 import { body, param, validationResult } from 'express-validator';
 import { prisma } from '../../lib/prisma';
@@ -6,6 +6,7 @@ import { authenticateToken, requirePermission } from '../../middleware/auth';
 
 const router = Router();
 const adjustmentTypes = Object.values(BookingAdjustmentType);
+const applicationScopes = Object.values(BookingChargeApplicationScope);
 
 router.use(authenticateToken, requirePermission('settings.manage'));
 
@@ -24,6 +25,7 @@ router.get('/', async (_req: Request, res: Response) => {
 const validateCharge = [
   body('name').isString().trim().isLength({ min: 1, max: 80 }),
   body('amountType').isIn(adjustmentTypes),
+  body('applicationScope').optional().isIn(applicationScopes),
   body('value').isFloat({ min: 0 }),
   body('enabled').isBoolean(),
 ];
@@ -40,6 +42,7 @@ router.post('/', validateCharge, async (req: Request, res: Response) => {
       data: {
         name: req.body.name.trim(),
         amountType: req.body.amountType,
+        ...(req.body.applicationScope ? { applicationScope: req.body.applicationScope } : {}),
         value: Number(req.body.value),
         enabled: req.body.enabled,
         updatedById: (req as any).user.id as string,
@@ -68,6 +71,7 @@ router.put('/:id', [
       data: {
         name: req.body.name.trim(),
         amountType: req.body.amountType,
+        ...(req.body.applicationScope ? { applicationScope: req.body.applicationScope } : {}),
         value: Number(req.body.value),
         enabled: req.body.enabled,
         updatedById: (req as any).user.id as string,
