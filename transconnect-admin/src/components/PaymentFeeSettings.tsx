@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import BookingOtherChargeSettings from './BookingOtherChargeSettings';
+import CustomerCommunicationSettings from './CustomerCommunicationSettings';
 
 type PaymentFee = {
   method: string;
@@ -128,6 +129,7 @@ export default function PaymentFeeSettings() {
       </button>
     </form>
     <BookingOtherChargeSettings />
+    <CustomerCommunicationSettings />
     </>
   );
 }

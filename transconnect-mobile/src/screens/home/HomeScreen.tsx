@@ -15,7 +15,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { addDays, format } from 'date-fns';
-import { routesApi } from '../../services/api';
+import { customerCommunicationsApi, routesApi } from '../../services/api';
+import { openWhatsAppSupport, type CustomerCommunicationInfo } from '../../services/customerCommunications';
 
 const UGANDA_CITIES = [
   'Kampala', 'Entebbe', 'Jinja', 'Mbale', 'Gulu', 'Mbarara',
@@ -47,8 +48,13 @@ export default function HomeScreen({ navigation }: any) {
   const [toError, setToError] = useState('');
   const [allRoutes, setAllRoutes] = useState<any[]>([]);
   const [routesLoading, setRoutesLoading] = useState(false);
+  const [supportInfo, setSupportInfo] = useState<CustomerCommunicationInfo | null>(null);
 
   useEffect(() => {
+    customerCommunicationsApi.getPublic()
+      .then((response) => setSupportInfo(response.data))
+      .catch((error) => console.error('Unable to load customer support settings:', error));
+
     setRoutesLoading(true);
     routesApi.getAllRoutes()
       .then(res => {
@@ -404,19 +410,41 @@ export default function HomeScreen({ navigation }: any) {
             <TouchableOpacity 
               style={styles.actionCard}
               onPress={() => {
+                const contactOptions: Array<{ text: string; onPress?: () => void }> = [];
+                if (supportInfo?.whatsappNumber) {
+                  contactOptions.push({
+                    text: 'WhatsApp',
+                    onPress: () => openWhatsAppSupport(
+                      supportInfo.whatsappNumber,
+                      'Hello TransConnect, I need help with my travel booking.',
+                    ).catch((error) => Alert.alert('Unable to open WhatsApp', error.message)),
+                  });
+                }
+                if (supportInfo?.supportPhone) {
+                  contactOptions.push({
+                    text: 'Call',
+                    onPress: () => Linking.openURL(`tel:${supportInfo.supportPhone.replace(/[^\d+]/g, '')}`),
+                  });
+                }
+                if (supportInfo?.supportEmail) {
+                  contactOptions.push({
+                    text: 'Email',
+                    onPress: () => Linking.openURL(`mailto:${supportInfo.supportEmail}`),
+                  });
+                }
                 Alert.alert(
                   'Help & Support',
-                  'Contact our support team:\n\nPhone: +256 39451710\nEmail: support@transconnect.app\n\nHours: Mon-Fri 8AM-6PM EAT',
                   [
-                    { text: 'Call', onPress: () => Linking.openURL('tel:+25639451710') },
-                    { text: 'Email', onPress: () => Linking.openURL('mailto:support@transconnect.app') },
-                    { text: 'Close', style: 'cancel' }
-                  ]
+                    supportInfo?.supportPhone ? `Phone: ${supportInfo.supportPhone}` : '',
+                    supportInfo?.supportEmail ? `Email: ${supportInfo.supportEmail}` : '',
+                    supportInfo?.supportHours ? `Hours: ${supportInfo.supportHours}` : '',
+                  ].filter(Boolean).join('\n') || 'Contact options are not available right now.',
+                  [...contactOptions, { text: 'Close', style: 'cancel' }]
                 );
               }}
             >
-              <Ionicons name="help-circle-outline" size={32} color="#F59E0B" />
-              <Text style={styles.actionText}>Support</Text>
+              <Ionicons name={supportInfo?.whatsappNumber ? 'logo-whatsapp' : 'help-circle-outline'} size={32} color="#10B981" />
+              <Text style={styles.actionText}>{supportInfo?.whatsappNumber ? 'WhatsApp Support' : 'Support'}</Text>
             </TouchableOpacity>
 
             <TouchableOpacity 

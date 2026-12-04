@@ -8,6 +8,7 @@ import {
   Share,
   Alert,
   Platform,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -16,9 +17,16 @@ import { format } from 'date-fns';
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 import ViewShot from 'react-native-view-shot';
+import { customerCommunicationsApi } from '../../services/api';
+import {
+  DEFAULT_TICKET_INSTRUCTIONS,
+  openWhatsAppSupport,
+  type CustomerCommunicationInfo,
+} from '../../services/customerCommunications';
 
 export default function TicketDetailScreen({ route, navigation }: any) {
   const { booking } = route.params;
+  const [supportInfo, setSupportInfo] = React.useState<CustomerCommunicationInfo | null>(null);
   const viewShotRef = useRef<ViewShot>(null);
   const isBookingConfirmed = booking.status === 'CONFIRMED' || booking.status === 'COMPLETED';
   const paymentMethod = booking.payment?.method || booking.bookingOrder?.payment?.method;
@@ -26,6 +34,13 @@ export default function TicketDetailScreen({ route, navigation }: any) {
     || booking.bookingOrder?.payment?.status
     || booking.bookingOrder?.paymentStatus;
   const isPaymentCompleted = paymentStatus === 'COMPLETED';
+
+  React.useEffect(() => {
+    const operatorId = booking.route?.operatorId || booking.route?.operator?.id || booking.operatorId;
+    customerCommunicationsApi.getPublic(operatorId)
+      .then((response) => setSupportInfo(response.data))
+      .catch((error) => console.error('Unable to load ticket instructions:', error));
+  }, [booking]);
 
   const getStatusColor = (status: string) => {
     switch (status.toUpperCase()) {
@@ -106,10 +121,24 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
   };
 
   const handleHelp = () => {
+    const details = [
+      supportInfo?.supportPhone ? `Phone: ${supportInfo.supportPhone}` : '',
+      supportInfo?.supportEmail ? `Email: ${supportInfo.supportEmail}` : '',
+      supportInfo?.supportHours ? `Hours: ${supportInfo.supportHours}` : '',
+    ].filter(Boolean).join('\n') || 'Contact options are not available right now.';
+    const actions = [
+      ...(supportInfo?.supportPhone
+        ? [{ text: 'Call', onPress: () => Linking.openURL(`tel:${supportInfo.supportPhone.replace(/[^\d+]/g, '')}`) }]
+        : []),
+      ...(supportInfo?.supportEmail
+        ? [{ text: 'Email', onPress: () => Linking.openURL(`mailto:${supportInfo.supportEmail}`) }]
+        : []),
+      { text: 'Close', style: 'cancel' as const },
+    ];
     Alert.alert(
       'Need Help?',
-      'Contact our support team:\n\nPhone: +256 39451710\nEmail: support@transconnect.app',
-      [{ text: 'OK' }]
+      details,
+      actions
     );
   };
 
@@ -268,18 +297,6 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
             </View>
           </View>
 
-          {booking.status === 'CONFIRMED' && (
-            <View style={styles.instructions}>
-              <Text style={styles.instructionsTitle}>✓ Important Instructions</Text>
-              <Text style={styles.instructionsText}>
-                • Present this QR code to the conductor when boarding{'\n'}
-                • Arrive at the station 30 minutes before departure{'\n'}
-                • Keep your phone charged for ticket verification{'\n'}
-                • Contact support if you face any issues
-              </Text>
-            </View>
-          )}
-
           {booking.status === 'PENDING' && (
             <View style={[styles.instructions, { backgroundColor: '#FEF3C7' }]}>
               <Text style={[styles.instructionsTitle, { color: '#92400E' }]}>⏳ Payment Pending</Text>
@@ -288,6 +305,26 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
                   ? "Please pay at the operator's office or designated payment point. Your booking will be confirmed once the operator verifies payment."
                   : 'Your payment is being verified. Your booking will be confirmed once the payment provider confirms it.'}
               </Text>
+            </View>
+          )}
+
+          {booking.status !== 'CANCELLED' && (
+            <View style={styles.instructions}>
+              <Text style={styles.instructionsTitle}>Important travel instructions</Text>
+              <Text style={styles.instructionsText}>
+                {(supportInfo?.ticketInstructions || DEFAULT_TICKET_INSTRUCTIONS)
+                  .split(/\r?\n/)
+                  .map((instruction: string) => instruction.trim())
+                  .filter(Boolean)
+                  .map((instruction: string) => `• ${instruction}`)
+                  .join('\n')}
+              </Text>
+              {supportInfo?.operatorPickupNotes ? (
+                <>
+                  <Text style={[styles.instructionsTitle, { marginTop: 10 }]}>Operator pickup notes</Text>
+                  <Text style={styles.instructionsText}>{supportInfo.operatorPickupNotes}</Text>
+                </>
+              ) : null}
             </View>
           )}
           </View>
@@ -307,6 +344,18 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
           </View>
         </View>
 
+        {supportInfo?.whatsappNumber ? (
+          <TouchableOpacity
+            style={styles.whatsappButton}
+            onPress={() => openWhatsAppSupport(
+              supportInfo.whatsappNumber,
+              `Hello TransConnect, I need help with booking ${booking.id}.`,
+            ).catch((error) => Alert.alert('Unable to open WhatsApp', error.message))}
+          >
+            <Ionicons name="logo-whatsapp" size={20} color="#FFFFFF" />
+            <Text style={styles.whatsappButtonText}>Chat with support on WhatsApp</Text>
+          </TouchableOpacity>
+        ) : null}
         <TouchableOpacity style={styles.supportButton} onPress={handleHelp}>
           <Ionicons name="help-circle-outline" size={20} color="#6B7280" />
           <Text style={styles.supportButtonText}>Need Help?</Text>
@@ -504,6 +553,21 @@ const styles = StyleSheet.create({
     color: '#6B7280',
     fontSize: 16,
     fontWeight: '600',
+    marginLeft: 8,
+  },
+  whatsappButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#0F9D72',
+    paddingVertical: 16,
+    borderRadius: 12,
+    marginBottom: 10,
+  },
+  whatsappButtonText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '700',
     marginLeft: 8,
   },
 });

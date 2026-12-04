@@ -4,6 +4,7 @@ import { Inter } from 'next/font/google'
 import { Poppins } from 'next/font/google'
 import { Providers } from './providers'
 import { Toaster } from 'react-hot-toast'
+import WhatsAppSupportButton from '@/components/WhatsAppSupportButton'
 
 const inter = Inter({ subsets: ['latin'] })
 const poppins = Poppins({
@@ -37,6 +38,7 @@ export default function RootLayout({
       <body className={`${inter.className} ${poppins.variable}`}>
         <Providers>
           {children}
+          <WhatsAppSupportButton />
           <Toaster position="top-right" />
         </Providers>
       </body>

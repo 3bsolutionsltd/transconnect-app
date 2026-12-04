@@ -90,6 +90,8 @@ services:
       MAIL_PASS: ${MAIL_PASS}
       MAIL_PASSWORD: ${MAIL_PASSWORD}
       MAIL_FROM: ${MAIL_FROM}
+      # Telegram internal notifications
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
       # SMS
       ESMS_API_KEY: ${ESMS_API_KEY}
       ESMS_USERNAME: ${ESMS_USERNAME:-2057}

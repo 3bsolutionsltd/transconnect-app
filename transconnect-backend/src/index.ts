@@ -35,6 +35,7 @@ import systemFixesRoutes from './routes/admin/system-fixes';
 import systemHealthRoutes from './routes/admin/system-health';
 import paymentFeeRoutes from './routes/admin/payment-fees';
 import bookingOtherChargeRoutes from './routes/admin/booking-other-charges';
+import customerCommunicationsRoutes from './routes/customer-communications';
 import adminSeedRoutes from './routes/admin-seed';
 import agentRoutes from './routes/agents';
 import segmentRoutes from './routes/segments'; // NEW: Route segments management
@@ -178,6 +179,7 @@ app.use('/api/admin/system-fixes', systemFixesRoutes);
 app.use('/api/admin/system-health', systemHealthRoutes);
 app.use('/api/admin/payment-fees', paymentFeeRoutes);
 app.use('/api/admin/booking-other-charges', bookingOtherChargeRoutes);
+app.use('/api/customer-communications', customerCommunicationsRoutes);
 app.use('/api/admin', adminSeedRoutes);
 app.use('/api/agents', agentRoutes);
 

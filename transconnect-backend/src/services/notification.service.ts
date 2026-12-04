@@ -2,6 +2,12 @@ import { PrismaClient, NotificationType, NotificationChannel, NotificationStatus
 import { FirebaseService } from './firebase.service';
 import { EmailService } from './email.service';
 import { SMSService } from './sms.service';
+import { TelegramService } from './telegram.service';
+import {
+  DEFAULT_COMMUNICATION_SETTINGS,
+  DEFAULT_TICKET_INSTRUCTIONS,
+  parseStoredStringList,
+} from './customer-communications';
 
 const prisma = new PrismaClient();
 
@@ -14,6 +20,7 @@ interface NotificationData {
   data?: Record<string, any>;
   recipient?: string; // Override default recipient
   subject?: string; // For email notifications
+  emailCcRecipients?: string[];
 }
 
 interface NotificationTemplate {
@@ -28,11 +35,13 @@ export class NotificationService {
   private firebaseService: FirebaseService;
   private emailService: EmailService;
   private smsService: SMSService;
+  private telegramService: TelegramService;
 
   private constructor() {
     this.firebaseService = FirebaseService.getInstance();
     this.emailService = EmailService.getInstance();
     this.smsService = SMSService.getInstance();
+    this.telegramService = TelegramService.getInstance();
   }
 
   public static getInstance(): NotificationService {
@@ -145,6 +154,17 @@ export class NotificationService {
       }
     }
 
+    if (!allowedChannels.includes('EMAIL') && data.emailCcRecipients?.length) {
+      const internalResult = await this.sendInternalEmailCopy(data.emailCcRecipients, data);
+      results.push({
+        channel: 'EMAIL' as NotificationChannel,
+        success: internalResult.success,
+        error: internalResult.error,
+        messageId: internalResult.messageId,
+      });
+      if (!internalResult.success) overallSuccess = false;
+    }
+
     return {
       success: overallSuccess,
       results,
@@ -163,7 +183,9 @@ export class NotificationService {
     time: string;
     seatNumber: string;
     amount: number;
+    pickupNotes?: string | null;
   }): Promise<void> {
+    const settings = await this.getCommunicationSettings();
     await this.sendNotification({
       userId: bookingData.userId,
       type: 'BOOKING_CONFIRMATION',
@@ -181,8 +203,23 @@ export class NotificationService {
         amount: bookingData.amount.toString(),
         paymentStatus: 'PENDING',
         bookingStatus: 'PENDING',
+        instructions: settings.ticketInstructions,
+        pickupNotes: bookingData.pickupNotes || '',
+        supportEmail: settings.supportEmail,
+        supportPhone: settings.supportPhone,
+        supportHours: settings.supportHours,
       },
+      emailCcRecipients: settings.bookingEmailRecipients,
     });
+    void this.telegramService.sendBookingNotification([
+      'New TransConnect booking',
+      `Booking: ${bookingData.bookingId}`,
+      `Passenger: ${bookingData.passengerName}`,
+      `Route: ${bookingData.route}`,
+      `Travel: ${bookingData.date} at ${bookingData.time}`,
+      `Seat(s): ${bookingData.seatNumber}`,
+      `Amount due: UGX ${bookingData.amount.toLocaleString()}`,
+    ].join('\n')).catch((error) => console.error('Unable to queue Telegram booking notification:', error));
   }
 
   /**
@@ -199,7 +236,9 @@ export class NotificationService {
     amount: number;
     qrCode: string;
     paymentStatus?: string;
+    pickupNotes?: string | null;
   }): Promise<void> {
+    const settings = await this.getCommunicationSettings();
     await this.sendNotification({
       userId: bookingData.userId,
       type: 'BOOKING_CONFIRMATION',
@@ -217,7 +256,13 @@ export class NotificationService {
         amount: bookingData.amount.toString(),
         qrCode: bookingData.qrCode,
         paymentStatus: bookingData.paymentStatus,
+        instructions: settings.ticketInstructions,
+        pickupNotes: bookingData.pickupNotes || '',
+        supportEmail: settings.supportEmail,
+        supportPhone: settings.supportPhone,
+        supportHours: settings.supportHours,
       },
+      emailCcRecipients: settings.bookingEmailRecipients,
     });
   }
 
@@ -232,6 +277,7 @@ export class NotificationService {
     method: string;
     transactionId: string;
   }): Promise<void> {
+    const settings = await this.getCommunicationSettings();
     await this.sendNotification({
       userId: paymentData.userId,
       type: 'PAYMENT_SUCCESS',
@@ -248,7 +294,16 @@ export class NotificationService {
         action: 'REFRESH_BOOKING', // Signal mobile app to refresh booking status
         bookingStatus: 'CONFIRMED', // Include new status
       },
+      emailCcRecipients: settings.paymentEmailRecipients,
     });
+    void this.telegramService.sendPaymentNotification([
+      'TransConnect payment confirmed',
+      `Booking: ${paymentData.bookingId}`,
+      `Passenger: ${paymentData.passengerName}`,
+      `Amount: UGX ${paymentData.amount.toLocaleString()}`,
+      `Method: ${paymentData.method}`,
+      `Transaction: ${paymentData.transactionId}`,
+    ].join('\n')).catch((error) => console.error('Unable to queue Telegram payment notification:', error));
   }
 
   /**
@@ -261,6 +316,7 @@ export class NotificationService {
     method: string;
     reason: string;
   }): Promise<void> {
+    const settings = await this.getCommunicationSettings();
     await this.sendNotification({
       userId: paymentData.userId,
       type: 'PAYMENT_FAILED',
@@ -274,7 +330,15 @@ export class NotificationService {
         method: paymentData.method,
         reason: paymentData.reason,
       },
+      emailCcRecipients: settings.paymentEmailRecipients,
     });
+    void this.telegramService.sendPaymentNotification([
+      'TransConnect payment failed',
+      `Booking: ${paymentData.bookingId}`,
+      `Amount: UGX ${paymentData.amount.toLocaleString()}`,
+      `Method: ${paymentData.method}`,
+      `Reason: ${paymentData.reason}`,
+    ].join('\n')).catch((error) => console.error('Unable to queue Telegram payment failure notification:', error));
   }
 
   /**
@@ -305,6 +369,54 @@ export class NotificationService {
         boardingPoint: reminderData.boardingPoint,
       },
     });
+  }
+
+  private async getCommunicationSettings() {
+    try {
+      const settings = await prisma.customerCommunicationSettings.findUnique({
+        where: { id: 'global' },
+      });
+      if (!settings) return DEFAULT_COMMUNICATION_SETTINGS;
+
+      return {
+        ...DEFAULT_COMMUNICATION_SETTINGS,
+        bookingEmailRecipients: parseStoredStringList(settings.bookingEmailRecipients),
+        paymentEmailRecipients: parseStoredStringList(settings.paymentEmailRecipients),
+        ticketInstructions: settings.ticketInstructions || DEFAULT_TICKET_INSTRUCTIONS,
+        supportEmail: settings.supportEmail || DEFAULT_COMMUNICATION_SETTINGS.supportEmail,
+        supportPhone: settings.supportPhone || '',
+        supportHours: settings.supportHours || '',
+      };
+    } catch (error) {
+      console.error('Unable to load customer communication settings for notification:', error);
+      return DEFAULT_COMMUNICATION_SETTINGS;
+    }
+  }
+
+  private async sendInternalEmailCopy(
+    recipients: string[],
+    data: NotificationData,
+  ): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    const details = Object.entries(data.data || {})
+      .filter(([key]) => key !== 'qrCode')
+      .map(([key, value]) => `<li><strong>${this.escapeHtml(key)}:</strong> ${this.escapeHtml(String(value))}</li>`)
+      .join('');
+    const html = `<h2>${this.escapeHtml(data.title)}</h2><p>${this.escapeHtml(data.body)}</p><ul>${details}</ul>`;
+    return this.emailService.sendEmail(
+      recipients.join(', '),
+      data.subject || data.title,
+      html,
+    );
+  }
+
+  private escapeHtml(value: string): string {
+    return value.replace(/[&<>"']/g, (character) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    })[character] || character);
   }
 
   /**
@@ -354,6 +466,12 @@ export class NotificationService {
           time: data.data.time,
           seatNumber: data.data.seatNumber,
           amount: parseInt(data.data.amount),
+          instructions: data.data.instructions,
+          pickupNotes: data.data.pickupNotes,
+          emailCcRecipients: data.emailCcRecipients,
+          supportEmail: data.data.supportEmail,
+          supportPhone: data.data.supportPhone,
+          supportHours: data.data.supportHours,
         });
       }
 
@@ -367,6 +485,12 @@ export class NotificationService {
         amount: parseInt(data.data.amount),
         qrCode: data.data.qrCode,
         paymentStatus: data.data.paymentStatus,
+        instructions: data.data.instructions,
+        pickupNotes: data.data.pickupNotes,
+        emailCcRecipients: data.emailCcRecipients,
+        supportEmail: data.data.supportEmail,
+        supportPhone: data.data.supportPhone,
+        supportHours: data.data.supportHours,
       });
     } else if (data.type === 'PAYMENT_SUCCESS' && data.data) {
       return await this.emailService.sendPaymentConfirmation(email, {
@@ -376,6 +500,7 @@ export class NotificationService {
         method: data.data.method,
         transactionId: data.data.transactionId,
         date: new Date().toLocaleDateString(),
+        emailCcRecipients: data.emailCcRecipients,
       });
     } else if (data.type === 'TRIP_REMINDER' && data.data) {
       return await this.emailService.sendTripReminder(email, {
@@ -393,7 +518,13 @@ export class NotificationService {
         <p>${data.body}</p>
         ${data.data ? '<pre>' + JSON.stringify(data.data, null, 2) + '</pre>' : ''}
       `;
-      return await this.emailService.sendEmail(email, data.subject || data.title, htmlContent);
+      return await this.emailService.sendEmail(
+        email,
+        data.subject || data.title,
+        htmlContent,
+        undefined,
+        data.emailCcRecipients,
+      );
     }
   }
 

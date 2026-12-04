@@ -69,6 +69,8 @@ services:
       SMTP_USER: ${SMTP_USER}
       SMTP_PASS: ${SMTP_PASS}
       SMTP_FROM: ${SMTP_FROM}
+      # Telegram internal notifications
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
       # SMS
       ESMS_API_KEY: ${ESMS_API_KEY}
       ESMS_USERNAME: ${ESMS_USERNAME:-2057}

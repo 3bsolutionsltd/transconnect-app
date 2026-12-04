@@ -11,6 +11,7 @@ import { Badge, Container, Section, StyledCard } from '@/components/styled';
 import PortalFooter from '@/components/PortalFooter';
 import TransConnectLogo from '@/components/branding/TransConnectLogo';
 import OperatorLogoBadge from '@/components/branding/OperatorLogoBadge';
+import { fetchCustomerCommunicationInfo, getWhatsAppUrl, type CustomerCommunicationInfo } from '@/lib/customerCommunications';
 
 interface TicketInfo {
   id: string;
@@ -22,10 +23,11 @@ interface TicketInfo {
   serviceClassFare?: number | null;
   boardingStop?: string;
   alightingStop?: string;
-  route: { origin: string; destination: string; departureTime: string };
+  route: { origin: string; destination: string; departureTime: string; operatorId?: string };
   user: { firstName: string; lastName: string };
   bus?: { plateNumber: string; model: string; amenities?: string | string[] };
   operator?: {
+    id?: string;
     companyName: string;
     brandLogoUrl?: string;
     logoUrl?: string;
@@ -39,6 +41,7 @@ export default function PublicTicketPage() {
   const [ticket, setTicket] = useState<TicketInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [supportInfo, setSupportInfo] = useState<CustomerCommunicationInfo | null>(null);
 
   const parseAmenities = (rawAmenities: unknown): string[] => {
     if (!rawAmenities) return [];
@@ -99,6 +102,14 @@ export default function PublicTicketPage() {
 
     fetchTicket();
   }, [bookingId]);
+
+  useEffect(() => {
+    if (!ticket) return;
+    const operatorId = ticket.route.operatorId || ticket.operator?.id;
+    fetchCustomerCommunicationInfo(operatorId)
+      .then(setSupportInfo)
+      .catch((supportError) => console.error('Unable to load ticket instructions:', supportError));
+  }, [ticket]);
 
   if (loading) {
     return (
@@ -229,6 +240,40 @@ export default function PublicTicketPage() {
               <div className="px-6 py-5 text-center border-b border-[#ebf1f8]">
                 <p className="text-xs text-[#8ca4c4] mb-3">Show at boarding gate</p>
                 <img src={ticket.qrCode} alt="Ticket QR Code" className="w-44 h-44 mx-auto" />
+              </div>
+            )}
+
+            {supportInfo && (
+              <div className="space-y-4 border-b border-[#ebf1f8] px-6 py-5">
+                <div>
+                  <h2 className="text-sm font-bold text-[#14263f]">Travel instructions</h2>
+                  <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-[#49617f]">
+                    {supportInfo.ticketInstructions.split(/\r?\n/).map((instruction) => instruction.trim()).filter(Boolean).map((instruction, index) => (
+                      <li key={`${index}-${instruction}`}>{instruction}</li>
+                    ))}
+                  </ul>
+                </div>
+                {supportInfo.operatorPickupNotes && (
+                  <div className="rounded-lg bg-[#f8fbff] p-3">
+                    <h3 className="text-sm font-semibold text-[#14263f]">Operator pickup notes</h3>
+                    <p className="mt-1 whitespace-pre-line text-sm text-[#49617f]">{supportInfo.operatorPickupNotes}</p>
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-4 text-sm">
+                  {supportInfo.supportEmail && <a className="text-[#214c86] underline" href={`mailto:${supportInfo.supportEmail}`}>Email support</a>}
+                  {supportInfo.supportPhone && <a className="text-[#214c86] underline" href={`tel:${supportInfo.supportPhone}`}>Call support</a>}
+                  {supportInfo.whatsappNumber && getWhatsAppUrl(supportInfo.whatsappNumber, `Hello TransConnect, I need help with booking ${bookingId}.`) && (
+                    <a
+                      className="rounded-lg btn-primary !px-4 !py-2 text-sm"
+                      href={getWhatsAppUrl(supportInfo.whatsappNumber, `Hello TransConnect, I need help with booking ${bookingId}.`) || undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      WhatsApp support
+                    </a>
+                  )}
+                  {supportInfo.supportHours && <span className="text-xs text-[#6f86a7]">{supportInfo.supportHours}</span>}
+                </div>
               </div>
             )}
 

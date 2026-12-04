@@ -187,6 +187,7 @@ model Operator {
   tagline       String? // Short marketing tagline
   description   String? @db.Text // Detailed operator description
   portalEnabled Boolean @default(false) // Whether operator portal is active
+  pickupNotes   String? @map("pickup_notes") @db.Text
 
   // Relations
   user                 User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -526,6 +527,24 @@ model BookingOtherChargeConfig {
   updatedAt         DateTime                     @updatedAt @map("updated_at")
 
   @@map("booking_other_charge_configs")
+}
+
+model CustomerCommunicationSettings {
+  id                       String   @id
+  bookingEmailRecipients   String   @default("[\"bookings@transconnect.app\"]") @map("booking_email_recipients")
+  paymentEmailRecipients   String   @default("[\"payments@transconnect.app\"]") @map("payment_email_recipients")
+  telegramChatIds          String   @default("[]") @map("telegram_chat_ids")
+  telegramBookingsEnabled  Boolean  @default(false) @map("telegram_bookings_enabled")
+  telegramPaymentsEnabled  Boolean  @default(false) @map("telegram_payments_enabled")
+  whatsappNumber           String?  @map("whatsapp_number")
+  supportEmail             String   @default("support@transconnect.app") @map("support_email")
+  supportPhone             String?  @map("support_phone")
+  supportHours             String?  @map("support_hours")
+  ticketInstructions       String   @default("Arrive at least 15 minutes before departure.\nBring a valid ID for verification.\nShow your QR ticket when boarding.\nNo refunds are available after departure.") @map("ticket_instructions") @db.Text
+  updatedById              String?  @map("updated_by_id")
+  updatedAt                DateTime @updatedAt @map("updated_at")
+
+  @@map("customer_communication_settings")
 }
 
 // NEW: Booking transfer requests (Week 4 - Booking Transfer System)

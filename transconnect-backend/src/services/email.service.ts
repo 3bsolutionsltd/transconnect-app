@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { NotificationType } from '@prisma/client';
+import { DEFAULT_TICKET_INSTRUCTIONS } from './customer-communications';
 
 interface EmailConfig {
   host: string;
@@ -49,7 +50,8 @@ export class EmailService {
     to: string,
     subject: string,
     htmlContent: string,
-    textContent?: string
+    textContent?: string,
+    ccRecipients?: string[]
   ): Promise<{ success: boolean; messageId?: string; error?: string }> {
     try {
       const mailOptions = {
@@ -58,6 +60,7 @@ export class EmailService {
           address: process.env.SMTP_FROM || process.env.SMTP_USER!,
         },
         to,
+        ...(ccRecipients?.length ? { cc: ccRecipients } : {}),
         subject,
         html: htmlContent,
         text: textContent || this.stripHtml(htmlContent),
@@ -92,12 +95,18 @@ export class EmailService {
       time: string;
       seatNumber: string;
       amount: number;
+      instructions?: string;
+      pickupNotes?: string;
+      emailCcRecipients?: string[];
+      supportEmail?: string;
+      supportPhone?: string;
+      supportHours?: string;
       qrCode: string;
       paymentStatus?: string;
     }
   ): Promise<{ success: boolean; messageId?: string; error?: string }> {
     const template = this.getBookingConfirmationTemplate(bookingData);
-    return this.sendEmail(to, template.subject, template.html, template.text);
+    return this.sendEmail(to, template.subject, template.html, template.text, bookingData.emailCcRecipients);
   }
 
   async sendBookingReceived(
@@ -110,9 +119,23 @@ export class EmailService {
       time: string;
       seatNumber: string;
       amount: number;
+      instructions?: string;
+      pickupNotes?: string;
+      emailCcRecipients?: string[];
+      supportEmail?: string;
+      supportPhone?: string;
+      supportHours?: string;
     }
   ): Promise<{ success: boolean; messageId?: string; error?: string }> {
     const subject = `Booking Received - Payment Pending - ${bookingData.bookingId}`;
+    const instructions = (bookingData.instructions || DEFAULT_TICKET_INSTRUCTIONS)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const pickupNotes = bookingData.pickupNotes?.trim();
+    const supportEmail = bookingData.supportEmail || 'support@transconnect.app';
+    const supportPhone = bookingData.supportPhone?.trim();
+    const supportHours = bookingData.supportHours?.trim();
     const html = `
       <h2>Booking received - payment pending</h2>
       <p>Dear ${bookingData.passengerName},</p>
@@ -125,11 +148,15 @@ export class EmailService {
         <li><strong>Seat:</strong> ${bookingData.seatNumber}</li>
         <li><strong>Amount due:</strong> UGX ${bookingData.amount.toLocaleString()}</li>
       </ul>
+      <p><strong>Important travel instructions:</strong></p>
+      <ul>${instructions.map((line) => `<li>${this.escapeHtml(line)}</li>`).join('')}</ul>
+      ${pickupNotes ? `<p><strong>Operator pickup notes:</strong> ${this.escapeHtml(pickupNotes)}</p>` : ''}
       <p>Complete payment to confirm your booking. If you selected cash, your booking will be confirmed after the operator records your payment.</p>
+      <p>Need help? Contact ${this.escapeHtml(supportEmail)}${supportPhone ? ` or ${this.escapeHtml(supportPhone)}` : ''}${supportHours ? ` (${this.escapeHtml(supportHours)})` : ''}.</p>
     `;
-    const text = `Booking received - payment pending\n\nDear ${bookingData.passengerName},\n\nYour booking request has been received, but your ticket is not yet confirmed because payment is pending.\n\nBooking ID: ${bookingData.bookingId}\nRoute: ${bookingData.route}\nDate: ${bookingData.date}\nDeparture time: ${bookingData.time}\nSeat: ${bookingData.seatNumber}\nAmount due: UGX ${bookingData.amount.toLocaleString()}\n\nComplete payment to confirm your booking. If you selected cash, confirmation will follow after the operator records your payment.`;
+    const text = `Booking received - payment pending\n\nDear ${bookingData.passengerName},\n\nYour booking request has been received, but your ticket is not yet confirmed because payment is pending.\n\nBooking ID: ${bookingData.bookingId}\nRoute: ${bookingData.route}\nDate: ${bookingData.date}\nDeparture time: ${bookingData.time}\nSeat: ${bookingData.seatNumber}\nAmount due: UGX ${bookingData.amount.toLocaleString()}\n\nImportant travel instructions:\n${instructions.map((line) => `- ${line}`).join('\n')}${pickupNotes ? `\n\nOperator pickup notes:\n${pickupNotes}` : ''}\n\nComplete payment to confirm your booking. If you selected cash, confirmation will follow after the operator records your payment.\n\nNeed help? Contact ${supportEmail}${supportPhone ? ` or ${supportPhone}` : ''}${supportHours ? ` (${supportHours})` : ''}.`;
 
-    return this.sendEmail(to, subject, html, text);
+    return this.sendEmail(to, subject, html, text, bookingData.emailCcRecipients);
   }
 
   /**
@@ -144,10 +171,11 @@ export class EmailService {
       method: string;
       transactionId: string;
       date: string;
+      emailCcRecipients?: string[];
     }
   ): Promise<{ success: boolean; messageId?: string; error?: string }> {
     const template = this.getPaymentConfirmationTemplate(paymentData);
-    return this.sendEmail(to, template.subject, template.html, template.text);
+    return this.sendEmail(to, template.subject, template.html, template.text, paymentData.emailCcRecipients);
   }
 
   /**
@@ -174,6 +202,14 @@ export class EmailService {
   private getBookingConfirmationTemplate(data: any): EmailTemplate {
     const subject = `Booking Confirmed - ${data.bookingId}`;
     const amountLabel = data.paymentStatus === 'COMPLETED' ? 'Amount Paid' : 'Amount Due';
+    const instructions = (data.instructions || DEFAULT_TICKET_INSTRUCTIONS)
+      .split(/\r?\n/)
+      .map((line: string) => line.trim())
+      .filter(Boolean);
+    const pickupNotes = typeof data.pickupNotes === 'string' ? data.pickupNotes.trim() : '';
+    const supportEmail = data.supportEmail || 'support@transconnect.app';
+    const supportPhone = typeof data.supportPhone === 'string' ? data.supportPhone.trim() : '';
+    const supportHours = typeof data.supportHours === 'string' ? data.supportHours.trim() : '';
     
     const html = `
       <!DOCTYPE html>
@@ -241,16 +277,12 @@ export class EmailService {
             </div>
             
             <p><strong>Important Notes:</strong></p>
-            <ul>
-              <li>Arrive at the boarding point at least 15 minutes before departure</li>
-              <li>Carry a valid ID for verification</li>
-              <li>Your QR code is required for boarding</li>
-              <li>No refunds after departure time</li>
-            </ul>
+            <ul>${instructions.map((line: string) => `<li>${this.escapeHtml(line)}</li>`).join('')}</ul>
+            ${pickupNotes ? `<p><strong>Operator pickup notes:</strong> ${this.escapeHtml(pickupNotes)}</p>` : ''}
             
             <div class="footer">
               <p>Thank you for choosing TransConnect!</p>
-              <p>For support, contact us at support@transconnect.ug or call +256-XXX-XXXXX</p>
+              <p>For support, contact us at ${this.escapeHtml(supportEmail)}${supportPhone ? ` or call ${this.escapeHtml(supportPhone)}` : ''}${supportHours ? ` (${this.escapeHtml(supportHours)})` : ''}</p>
               <p>&copy; 2025 TransConnect. All rights reserved.</p>
             </div>
           </div>
@@ -276,13 +308,10 @@ Booking Details:
 Your QR Code: ${data.qrCode}
 
 Important Notes:
-- Arrive at the boarding point at least 15 minutes before departure
-- Carry a valid ID for verification
-- Your QR code is required for boarding
-- No refunds after departure time
+${instructions.map((line: string) => `- ${line}`).join('\n')}${pickupNotes ? `\n\nOperator pickup notes:\n${pickupNotes}` : ''}
 
 Thank you for choosing TransConnect!
-For support: support@transconnect.ug or +256-XXX-XXXXX
+For support: ${supportEmail}${supportPhone ? ` or ${supportPhone}` : ''}${supportHours ? ` (${supportHours})` : ''}
     `;
 
     return { subject, html, text };
@@ -552,6 +581,16 @@ If you have any questions, contact us at support@transconnect.ug`;
    */
   private stripHtml(html: string): string {
     return html.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+  }
+
+  private escapeHtml(value: string): string {
+    return value.replace(/[&<>"']/g, (character) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    })[character] || character);
   }
 
   /**

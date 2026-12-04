@@ -199,6 +199,13 @@ export const routesApi = {
     apiClient.get('/routes', { params }),
 };
 
+export const customerCommunicationsApi = {
+  getPublic: (operatorId?: string) =>
+    apiClient.get('/customer-communications/public', {
+      params: operatorId ? { operatorId } : undefined,
+    }),
+};
+
 // Bookings API
 export const bookingsApi = {
   createBooking: (bookingData: any) =>

@@ -7,15 +7,24 @@ import {
   ScrollView,
   Alert,
   ActivityIndicator,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../contexts/AuthContext';
 import { useQuery } from '@tanstack/react-query';
-import { bookingsApi } from '../../services/api';
+import { bookingsApi, customerCommunicationsApi } from '../../services/api';
+import { openWhatsAppSupport, type CustomerCommunicationInfo } from '../../services/customerCommunications';
 
 export default function ProfileScreen({ navigation }: any) {
   const { user, logout } = useAuth();
+  const [supportInfo, setSupportInfo] = React.useState<CustomerCommunicationInfo | null>(null);
+
+  React.useEffect(() => {
+    customerCommunicationsApi.getPublic()
+      .then((response) => setSupportInfo(response.data))
+      .catch((error) => console.error('Unable to load customer support settings:', error));
+  }, []);
 
   // Fetch user's booking statistics
   const { data: bookings, isLoading } = useQuery({
@@ -135,10 +144,38 @@ export default function ProfileScreen({ navigation }: any) {
       title: 'Help & Support',
       subtitle: 'Get help and contact support',
       onPress: () => {
+        const message = [
+          supportInfo?.supportPhone ? `Phone: ${supportInfo.supportPhone}` : '',
+          supportInfo?.supportEmail ? `Email: ${supportInfo.supportEmail}` : '',
+          supportInfo?.supportHours ? `Hours: ${supportInfo.supportHours}` : '',
+        ].filter(Boolean).join('\n') || 'Contact options are not available right now.';
+        const actions = supportInfo?.whatsappNumber
+          ? [
+              {
+                text: 'WhatsApp',
+                onPress: () => openWhatsAppSupport(
+                  supportInfo.whatsappNumber,
+                  'Hello TransConnect, I need help with my account or booking.',
+                ).catch((error) => Alert.alert('Unable to open WhatsApp', error.message)),
+              },
+              ...(supportInfo.supportEmail
+                ? [{ text: 'Email', onPress: () => Linking.openURL(`mailto:${supportInfo.supportEmail}`) }]
+                : []),
+              { text: 'Close', style: 'cancel' as const },
+            ]
+          : [
+              ...(supportInfo?.supportPhone
+                ? [{ text: 'Call', onPress: () => Linking.openURL(`tel:${supportInfo.supportPhone.replace(/[^\d+]/g, '')}`) }]
+                : []),
+              ...(supportInfo?.supportEmail
+                ? [{ text: 'Email', onPress: () => Linking.openURL(`mailto:${supportInfo.supportEmail}`) }]
+                : []),
+              { text: 'Close', style: 'cancel' as const },
+            ];
         Alert.alert(
           'Help & Support',
-          'Contact our support team:\n\nPhone: +256 39451710\nEmail: support@transconnect.app\n\nHours: Mon-Fri 8AM-6PM',
-          [{ text: 'OK' }]
+          message,
+          actions
         );
       },
     },

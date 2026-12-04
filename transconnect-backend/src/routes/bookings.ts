@@ -862,6 +862,36 @@ router.post('/round-trip', authenticateToken, async (req: Request, res: Response
       (tx) => createReturnBookingOrder(tx, userId, outbound, returnLeg),
       { isolationLevel: 'Serializable' }
     );
+    try {
+      const outboundBookings = result.bookings.filter((booking) => booking.legType === 'OUTBOUND');
+      const returnBookings = result.bookings.filter((booking) => booking.legType === 'RETURN');
+      const primaryBooking = outboundBookings[0];
+      if (primaryBooking) {
+        await notificationService.sendBookingReceived({
+          userId,
+          bookingId: primaryBooking.id,
+          passengerName: `${primaryBooking.passengerFirstName} ${primaryBooking.passengerLastName}`,
+          route: [
+            `${primaryBooking.boardingStop || primaryBooking.route.origin} to ${primaryBooking.alightingStop || primaryBooking.route.destination}`,
+            ...returnBookings.slice(0, 1).map((booking) =>
+              `${booking.boardingStop || booking.route.origin} to ${booking.alightingStop || booking.route.destination}`
+            ),
+          ].join(' / '),
+          date: `Outbound: ${primaryBooking.travelDate.toLocaleDateString()}; return: ${returnBookings[0]?.travelDate.toLocaleDateString() || ''}`,
+          time: `Outbound: ${primaryBooking.route.departureTime}; return: ${returnBookings[0]?.route.departureTime || ''}`,
+          seatNumber: `Outbound: ${outboundBookings.map((booking) => booking.seatNumber).join(', ')}; return: ${returnBookings.map((booking) => booking.seatNumber).join(', ')}`,
+          amount: result.order.totalAmount,
+          pickupNotes: Array.from(new Set(
+            result.bookings
+              .map((booking) => booking.route.operator.pickupNotes?.trim())
+              .filter((notes): notes is string => Boolean(notes))
+          )).join('\n'),
+        });
+      }
+    } catch (notificationError) {
+      console.error('Error sending return booking notification:', notificationError);
+    }
+
     res.status(201).json({
       order: result.order,
       bookings: result.bookings,
@@ -1118,6 +1148,7 @@ router.post('/', [
         time: primaryBooking.route.departureTime,
         seatNumber: seatNumbers.join(', '),
         amount: totalAmount,
+        pickupNotes: primaryBooking.route.operator.pickupNotes,
       });
     } catch (notificationError) {
       console.error('Error sending booking confirmation notification:', notificationError);
