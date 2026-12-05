@@ -867,10 +867,17 @@ router.post('/round-trip', authenticateToken, async (req: Request, res: Response
       const returnBookings = result.bookings.filter((booking) => booking.legType === 'RETURN');
       const primaryBooking = outboundBookings[0];
       if (primaryBooking) {
+        const passenger = await prisma.user.findUnique({
+          where: { id: userId },
+          select: { phone: true },
+        });
+        if (!passenger) throw new Error('Booking owner was not found for notification');
+
         await notificationService.sendBookingReceived({
           userId,
           bookingId: primaryBooking.id,
           passengerName: `${primaryBooking.passengerFirstName} ${primaryBooking.passengerLastName}`,
+          passengerPhone: passenger.phone,
           route: [
             `${primaryBooking.boardingStop || primaryBooking.route.origin} to ${primaryBooking.alightingStop || primaryBooking.route.destination}`,
             ...returnBookings.slice(0, 1).map((booking) =>
@@ -1141,6 +1148,7 @@ router.post('/', [
         userId: primaryBooking.userId,
         bookingId: primaryBooking.id,
         passengerName: `${primaryBooking.user.firstName} ${primaryBooking.user.lastName}`,
+        passengerPhone: primaryBooking.user.phone,
         route: bookingBoardingStop && bookingAlightingStop
           ? `${bookingBoardingStop} to ${bookingAlightingStop}`
           : `${primaryBooking.route.origin} to ${primaryBooking.route.destination}`,

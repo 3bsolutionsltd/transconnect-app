@@ -178,6 +178,7 @@ export class NotificationService {
     userId: string;
     bookingId: string;
     passengerName: string;
+    passengerPhone: string;
     route: string;
     date: string;
     time: string;
@@ -215,6 +216,7 @@ export class NotificationService {
       'New TransConnect booking',
       `Booking: ${bookingData.bookingId}`,
       `Passenger: ${bookingData.passengerName}`,
+      `Contact: ${bookingData.passengerPhone}`,
       `Route: ${bookingData.route}`,
       `Travel: ${bookingData.date} at ${bookingData.time}`,
       `Seat(s): ${bookingData.seatNumber}`,
