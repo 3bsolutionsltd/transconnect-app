@@ -4,6 +4,7 @@ import {
   Calendar, MapPin, ChevronLeft, ChevronRight,
   DollarSign, Clock, AlertCircle
 } from 'lucide-react';
+import { formatBookedAt } from '../utils/dateFormatting';
 
 const API_BASE_URL = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace(/\/api\/?$/, '') + '/api';
 
@@ -209,7 +210,7 @@ export default function MasterBookings() {
         b.user?.phone || '',
         `${b.route?.origin} → ${b.route?.destination}`,
         new Date(b.travelDate).toLocaleDateString(),
-        b.createdAt ? new Date(b.createdAt).toLocaleString() : '',
+        formatBookedAt(b.createdAt),
         b.seatNumber,
         b.status,
         b.payment?.status || 'NO PAYMENT',
@@ -420,7 +421,7 @@ export default function MasterBookings() {
 
                         {/* Booked At */}
                         <td className="px-4 py-3 whitespace-nowrap text-gray-700">
-                          {booking.createdAt ? new Date(booking.createdAt).toLocaleString() : '—'}
+                          {formatBookedAt(booking.createdAt) || '—'}
                         </td>
 
                         {/* Seat */}
@@ -512,7 +513,7 @@ export default function MasterBookings() {
                               )}
                               <div>
                                 <span className="text-gray-500 block text-xs mb-1">Booked On</span>
-                                <span>{new Date(booking.createdAt).toLocaleString()}</span>
+                                <span>{formatBookedAt(booking.createdAt) || '—'}</span>
                               </div>
                               <div>
                                 <span className="text-gray-500 block text-xs mb-1">Current Assignment</span>
