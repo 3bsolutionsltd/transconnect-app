@@ -9,6 +9,73 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useNotificationService } from '@/lib/notificationService';
 import { authApi, getBookingStatus, getMyBookings, paymentApi } from '@/lib/api';
 
+type DeadlineTrip = {
+  travelDate?: string | Date;
+  route?: { departureTime?: string } | null;
+};
+
+type PaymentBookingSummary = {
+  id: string;
+  legType?: string;
+  totalAmount?: number | string;
+  travelDate?: string | Date;
+  seatNumber?: string;
+  holdExpiresAt?: string | null;
+  route?: {
+    origin?: string;
+    destination?: string;
+    departureTime?: string;
+  } | null;
+};
+
+function formatDeadline(value?: string | null): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat('en-UG', {
+    timeZone: 'Africa/Kampala',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(date);
+}
+
+function formatCashReleaseDeadline(trips: DeadlineTrip[]): string | null {
+  const departures = trips
+    .map((trip) => {
+      const departureTime = trip.route?.departureTime;
+      if (!trip.travelDate || !departureTime || !/^([01]\d|2[0-3]):([0-5]\d)$/.test(departureTime)) {
+        return null;
+      }
+
+      const travelDate = trip.travelDate instanceof Date ? trip.travelDate : new Date(trip.travelDate);
+      if (Number.isNaN(travelDate.getTime())) return null;
+
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Kampala',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(travelDate);
+      const year = parts.find((part) => part.type === 'year')?.value;
+      const month = parts.find((part) => part.type === 'month')?.value;
+      const day = parts.find((part) => part.type === 'day')?.value;
+      if (!year || !month || !day) return null;
+
+      const departure = new Date(`${year}-${month}-${day}T${departureTime}:00+03:00`);
+      return Number.isNaN(departure.getTime()) ? null : departure;
+    })
+    .filter((departure): departure is Date => departure !== null)
+    .sort((left, right) => left.getTime() - right.getTime())[0];
+
+  return departures
+    ? new Intl.DateTimeFormat('en-UG', {
+        timeZone: 'Africa/Kampala',
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }).format(departures)
+    : null;
+}
+
 function PaymentContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -23,6 +90,10 @@ function PaymentContent() {
   const [paymentStatus, setPaymentStatus] = useState<'pending' | 'processing' | 'registered' | 'success' | 'failed'>('pending');
   const [paymentId, setPaymentId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [lastCheckedAt, setLastCheckedAt] = useState<Date | null>(null);
+  const [holdExpiresAt, setHoldExpiresAt] = useState<string | null>(null);
+  const [reservationExpired, setReservationExpired] = useState(false);
   const [feeQuote, setFeeQuote] = useState<any>(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
   const [quoteError, setQuoteError] = useState('');
@@ -140,6 +211,37 @@ function PaymentContent() {
     { id: 'CASH', name: 'Cash Payment (Over the Counter)', icon: Banknote, color: 'text-green-600', description: 'Pay at operator office or at boarding' },
   ];
 
+  const checkPaymentStatus = async () => {
+    if (!paymentId) return;
+    setCheckingStatus(true);
+    try {
+      const status = await paymentApi.status(paymentId);
+      setLastCheckedAt(new Date());
+      setHoldExpiresAt(status.holdExpiresAt || null);
+      if (status.reservationStatus === 'EXPIRED') {
+        setReservationExpired(true);
+        setPaymentStatus('failed');
+        setErrorMessage('Your seat hold expired and the seat is no longer reserved. If the provider accepted payment, contact support for a payment review before booking again.');
+      } else if (status.status === 'COMPLETED') {
+        setPaymentStatus('success');
+        setErrorMessage('');
+        const successParams = new URLSearchParams({ paymentId });
+        if (returnTo) successParams.set('returnTo', returnTo);
+        router.push(`/booking-success?${successParams.toString()}`);
+      } else if (status.status === 'FAILED' || status.status === 'REFUNDED') {
+        setPaymentStatus('failed');
+        setErrorMessage('Payment was not completed. Your booking is not confirmed; retry payment for the full order from My Bookings.');
+      } else {
+        setPaymentStatus('registered');
+        setErrorMessage('Payment submitted. The provider has not confirmed it yet. Your booking is not confirmed while payment is pending.');
+      }
+    } catch (error: any) {
+      setErrorMessage(error.response?.data?.error || 'Unable to check payment status. Please try again.');
+    } finally {
+      setCheckingStatus(false);
+    }
+  };
+
   const handlePayment = async () => {
     if (!user) {
       setErrorMessage('Please sign in to complete payment');
@@ -177,6 +279,7 @@ function PaymentContent() {
       
       if (response && response.paymentId) {
         setPaymentId(response.paymentId);
+        setHoldExpiresAt(response.holdExpiresAt || null);
 
         // Redirect-based providers (PesaPal, Flutterwave hosted) return a checkoutUrl
         if (response.checkoutUrl) {
@@ -209,8 +312,8 @@ function PaymentContent() {
             router.push(`/booking-success?${successParams.toString()}`);
           }, 2000);
         } else {
-          // Payment is still pending, could implement polling here
-          setPaymentStatus('processing');
+          setPaymentStatus('registered');
+          setErrorMessage('Payment submitted. The provider has not confirmed it yet. Your booking is not confirmed while payment is pending.');
         }
       } else {
         const errorMsg = 'Payment failed. Please try again.';
@@ -264,7 +367,9 @@ function PaymentContent() {
       case 'processing':
         return 'Processing your payment...';
       case 'registered':
-        return 'Cash payment registered. Your booking will be confirmed after the operator verifies payment.';
+        return selectedMethod === 'CASH'
+          ? 'Awaiting cash payment. Your booking is not confirmed until the operator records your payment.'
+          : errorMessage || 'Payment submitted. We are checking with the provider. Your booking is not confirmed until payment succeeds.';
       case 'success':
         return 'Payment successful! Redirecting...';
       case 'failed':
@@ -274,11 +379,26 @@ function PaymentContent() {
     }
   };
 
-  const summaryBookings = bookingData?.groupedBookings?.length
+  const summaryBookings: PaymentBookingSummary[] = bookingData?.groupedBookings?.length
     ? bookingData.groupedBookings
     : bookingData
       ? [bookingData]
       : [];
+  const fallbackSubtotal = Number(
+    bookingData?.bookingOrder?.totalAmount ??
+      summaryBookings.reduce((total, item) => total + Number(item.totalAmount || 0), 0)
+  );
+  const cashReleaseDeadline = formatCashReleaseDeadline(summaryBookings.map((booking) => ({
+    travelDate: booking.travelDate,
+    route: booking.route || bookingData?.route,
+  })));
+  const holdDeadlineCandidates = [
+    bookingData?.bookingOrder?.holdExpiresAt,
+    ...summaryBookings.map((booking) => booking.holdExpiresAt),
+  ].filter((value): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value)));
+  const activeHoldDeadline = holdDeadlineCandidates.sort(
+    (left, right) => Date.parse(left) - Date.parse(right)
+  )[0] || null;
 
   if (loading || (!bookingData && !errorMessage)) {
     return (
@@ -318,7 +438,7 @@ function PaymentContent() {
           </CardHeader>
           <CardContent>
             <div className="space-y-3">
-              {summaryBookings.map((booking: any, index: number) => (
+              {summaryBookings.map((booking, index) => (
                 <div key={booking.id} className="flex justify-between text-sm">
                   <span className="text-gray-600">
                     {booking.legType === 'RETURN'
@@ -329,7 +449,7 @@ function PaymentContent() {
                   </span>
                   <span className="text-right font-medium">
                     {booking.route?.origin || bookingData.route?.origin} → {booking.route?.destination || bookingData.route?.destination}
-                    {' · '}{new Date(booking.travelDate).toLocaleDateString()}
+                    {' · '}{booking.travelDate ? new Date(booking.travelDate).toLocaleDateString() : 'Date unavailable'}
                     {' · Seat '}{booking.seatNumber}
                   </span>
                 </div>
@@ -340,7 +460,7 @@ function PaymentContent() {
               </div>
               <div className="border-t pt-3 flex justify-between">
                 <span className="text-gray-600">Ticket subtotal:</span>
-                <span>UGX {(feeQuote?.subtotal ?? bookingData.totalAmount)?.toLocaleString()}</span>
+                <span>UGX {Number(feeQuote?.subtotal ?? fallbackSubtotal).toLocaleString()}</span>
               </div>
               {feeQuote?.otherCharges?.map((charge: { id: string; name: string; amount: number }) => (
                 <div key={charge.id} className="flex justify-between">
@@ -361,9 +481,12 @@ function PaymentContent() {
               <div className="flex justify-between text-lg font-semibold">
                 <span>Total due:</span>
                 <span className="text-green-600">
-                  {quoteLoading ? 'Calculating…' : `UGX ${(feeQuote?.totalAmount ?? bookingData.totalAmount)?.toLocaleString()}`}
+                  {quoteLoading ? 'Calculating…' : `UGX ${Number(feeQuote?.totalAmount ?? fallbackSubtotal).toLocaleString()}`}
                 </span>
               </div>
+              <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-900">
+                Seats are not confirmed until TransConnect receives successful payment confirmation. Pending bookings are not confirmed tickets.
+              </p>
               {quoteError && (
                 <div className="flex items-center justify-between gap-3">
                   <p role="alert" className="text-sm text-red-700">{quoteError}</p>
@@ -382,13 +505,33 @@ function PaymentContent() {
             <CardContent className="text-center py-8">
               {getStatusIcon()}
               <p className="mt-4 text-lg font-medium">{getStatusMessage()}</p>
+              {paymentStatus === 'registered' && holdExpiresAt && (
+                <p className="mt-2 text-sm text-gray-700">
+                  Seat hold deadline: {new Date(holdExpiresAt).toLocaleString()}
+                </p>
+              )}
+              {paymentStatus === 'registered' && selectedMethod !== 'CASH' && (
+                <div className="mt-4 space-y-2">
+                  <Button onClick={checkPaymentStatus} disabled={checkingStatus || !paymentId} className="w-full">
+                    {checkingStatus ? 'Checking…' : 'Check payment status'}
+                  </Button>
+                  {lastCheckedAt && (
+                    <p className="text-sm text-gray-500">
+                      Last checked {lastCheckedAt.toLocaleTimeString()}
+                    </p>
+                  )}
+                  <Button variant="outline" onClick={() => router.push('/bookings')} className="w-full">
+                    Back to bookings
+                  </Button>
+                </div>
+              )}
               {paymentStatus === 'failed' && (
                 <Button 
-                  onClick={() => setPaymentStatus('pending')} 
+                  onClick={() => router.push('/bookings')}
                   className="mt-4"
                   variant="outline"
                 >
-                  Try Again
+                  {reservationExpired ? 'Return to My Bookings' : 'Retry full order in My Bookings'}
                 </Button>
               )}
             </CardContent>
@@ -446,7 +589,7 @@ function PaymentContent() {
                       <ul className="text-sm text-green-800 space-y-2">
                         <li className="flex items-start">
                           <span className="mr-2">✓</span>
-                          <span>Visit the bus operator office before departure</span>
+                          <span>Reserve your seat now, then visit the bus operator office or pay at the boarding point before departure.</span>
                         </li>
                         <li className="flex items-start">
                           <span className="mr-2">✓</span>
@@ -464,7 +607,7 @@ function PaymentContent() {
                     </div>
                     <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
                       <p className="text-sm text-blue-800">
-                        <strong>Note:</strong> Your reservation stays pending until the operator records your cash payment.
+                        <strong>Important:</strong> This is a reservation, not a paid ticket. The seat hold expires at {cashReleaseDeadline || 'the scheduled departure'} unless the operator records your payment.
                       </p>
                     </div>
                   </div>
@@ -476,7 +619,8 @@ function PaymentContent() {
                         PesaPal Secure Checkout
                       </h4>
                       <p className="text-sm text-purple-800">
-                        You will be redirected to the PesaPal secure payment page where you can pay by card, bank transfer, or mobile money.
+                        Your seats are held while you complete PesaPal checkout. Complete payment, then return to TransConnect to check the status. Your ticket is confirmed only after payment is verified.
+                        {activeHoldDeadline ? ` Seat hold deadline: ${formatDeadline(activeHoldDeadline)}.` : ''}
                       </p>
                     </div>
                     <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
@@ -514,10 +658,12 @@ function PaymentContent() {
               {processing ? (
                 <span className="flex items-center justify-center">
                   <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white mr-2"></div>
-                  Processing Payment...
+                  {selectedMethod === 'CASH' ? 'Reserving your seat...' : 'Connecting to PesaPal...'}
                 </span>
               ) : (
-                `Pay UGX ${Number(feeQuote?.totalAmount ?? bookingData.totalAmount).toLocaleString()}`
+                `${selectedMethod === 'CASH'
+                  ? summaryBookings.length > 1 ? `Reserve all ${summaryBookings.length} seats` : 'Reserve Seat'
+                  : summaryBookings.length > 1 ? `Pay for all ${summaryBookings.length} seats` : 'Pay'} · UGX ${Number(feeQuote?.totalAmount ?? fallbackSubtotal).toLocaleString()}`
               )}
             </Button>
           </>

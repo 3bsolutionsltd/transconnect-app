@@ -7,6 +7,11 @@ import QRCode from 'qrcode';
 import { NotificationService } from '../services/notification.service';
 import { calculateClassFare } from '../services/routeServiceClass.service';
 import { BookingLegInput, createReturnBookingOrder } from '../services/booking-order.service';
+import {
+  calculateOnlineHoldDeadline,
+  getBookingHoldTiers,
+  getScheduledDeparture,
+} from '../services/booking-hold-policy.service';
 
 const router = Router();
 const notificationService = NotificationService.getInstance();
@@ -469,6 +474,15 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
       },
     });
     if (!booking) return res.status(404).json({ error: 'Booking not found' });
+    const now = new Date();
+    if (
+      booking.status !== 'PENDING' ||
+      (booking.holdExpiresAt && booking.holdExpiresAt <= now) ||
+      booking.bookingOrder?.reservationStatus === 'EXPIRED' ||
+      (booking.bookingOrder?.holdExpiresAt && booking.bookingOrder.holdExpiresAt <= now)
+    ) {
+      return res.status(400).json({ error: 'Only active pending bookings can be confirmed as cash' });
+    }
 
     if (access.scopedOperatorIds && !access.scopedOperatorIds.includes(booking.route.operatorId)) {
       return res.status(403).json({ error: 'Booking is outside your operator scope' });
@@ -495,8 +509,10 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
           include: { route: { select: { operatorId: true } } },
         })
       : [booking];
-    if (confirmationBookings.some((item) => item.status !== 'PENDING')) {
-      return res.status(400).json({ error: 'Only pending bookings can be confirmed as cash' });
+    if (confirmationBookings.some((item) =>
+      item.status !== 'PENDING' || (item.holdExpiresAt && item.holdExpiresAt <= now)
+    )) {
+      return res.status(400).json({ error: 'Only active pending bookings can be confirmed as cash' });
     }
     const scopedOperatorIds = access.scopedOperatorIds;
     if (scopedOperatorIds && confirmationBookings.some((item) => !scopedOperatorIds.includes(item.route.operatorId))) {
@@ -515,16 +531,40 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
 
     await prisma.$transaction(async (tx) => {
       if (confirmationOrderIds.length > 0) {
-        await tx.bookingOrder.updateMany({
-          where: { id: { in: confirmationOrderIds } },
+        const orderUpdate = await tx.bookingOrder.updateMany({
+          where: {
+            id: { in: confirmationOrderIds },
+            reservationStatus: 'ACTIVE',
+            OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: now } }],
+          },
           data: { paymentStatus: 'COMPLETED' },
         });
-        await tx.booking.updateMany({
-          where: { bookingOrderId: { in: confirmationOrderIds }, status: 'PENDING' },
+        if (orderUpdate.count !== confirmationOrderIds.length) {
+          throw new Error('Booking order hold expired before cash confirmation');
+        }
+        const bookingUpdate = await tx.booking.updateMany({
+          where: {
+            bookingOrderId: { in: confirmationOrderIds },
+            status: 'PENDING',
+            OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: now } }],
+          },
           data: { status: 'CONFIRMED' },
         });
+        if (bookingUpdate.count !== confirmationBookings.length) {
+          throw new Error('Booking hold expired before cash confirmation');
+        }
       } else {
-        await tx.booking.update({ where: { id: bookingId }, data: { status: 'CONFIRMED' } });
+        const bookingUpdate = await tx.booking.updateMany({
+          where: {
+            id: bookingId,
+            status: 'PENDING',
+            OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: now } }],
+          },
+          data: { status: 'CONFIRMED' },
+        });
+        if (bookingUpdate.count !== 1) {
+          throw new Error('Booking hold expired before cash confirmation');
+        }
       }
 
       if (payment) {
@@ -577,6 +617,9 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
     res.json({ success: true, message: 'Booking confirmed and payment marked complete' });
   } catch (error) {
     console.error('Error confirming booking:', error);
+    if (error instanceof Error && error.message.includes('hold expired')) {
+      return res.status(409).json({ error: error.message });
+    }
     res.status(500).json({ error: 'Failed to confirm booking' });
   }
 });
@@ -958,7 +1001,13 @@ router.post('/', [
         bookings: {
           where: {
             travelDate: new Date(travelDate),
-            status: { in: ['PENDING', 'CONFIRMED'] }
+            OR: [
+              { status: 'CONFIRMED' },
+              {
+                status: 'PENDING',
+                OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: new Date() } }],
+              },
+            ],
           }
         },
         serviceClasses: {
@@ -969,6 +1018,20 @@ router.post('/', [
 
     if (!route || !route.active) {
       return res.status(404).json({ error: 'Route not found or inactive' });
+    }
+
+    let holdExpiresAt: Date;
+    try {
+      const scheduledDeparture = getScheduledDeparture(new Date(travelDate), route.departureTime);
+      holdExpiresAt = calculateOnlineHoldDeadline(
+        new Date(),
+        scheduledDeparture,
+        await getBookingHoldTiers()
+      );
+    } catch (holdError) {
+      return res.status(400).json({
+        error: holdError instanceof Error ? holdError.message : 'Unable to reserve the selected departure',
+      });
     }
 
     const serviceClasses = route.serviceClasses.length > 0
@@ -1097,6 +1160,7 @@ router.post('/', [
           routeId,
           seatNumber: seatNumber,
           travelDate: new Date(travelDate),
+          holdExpiresAt,
           qrCode: '',  // updated below once we have the booking ID
           totalAmount: seatFare,
           passengerFirstName: passenger.firstName,
@@ -1201,7 +1265,13 @@ router.get('/route/:routeId/seats', async (req: Request, res: Response) => {
         bookings: {
           where: {
             travelDate: new Date(travelDate as string),
-            status: { in: ['PENDING', 'CONFIRMED'] }
+            OR: [
+              { status: 'CONFIRMED' },
+              {
+                status: 'PENDING',
+                OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: new Date() } }],
+              },
+            ],
           },
           select: {
             seatNumber: true,

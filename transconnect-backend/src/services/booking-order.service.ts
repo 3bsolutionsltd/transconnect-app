@@ -1,6 +1,11 @@
 import { BookingLegType, Prisma } from '@prisma/client';
 import QRCode from 'qrcode';
 import { calculateClassFare } from './routeServiceClass.service';
+import {
+  calculateOnlineHoldDeadline,
+  getBookingHoldTiers,
+  getScheduledDeparture,
+} from './booking-hold-policy.service';
 
 interface PassengerInput {
   firstName: string;
@@ -24,6 +29,7 @@ interface PreparedLeg {
     origin: string;
     destination: string;
     price: number;
+    departureTime: string;
     active: boolean;
     bus: { capacity: number };
     stops: Array<{ stopName: string; order: number; priceFromOrigin: number }>;
@@ -82,7 +88,13 @@ async function prepareLeg(
       bookings: {
         where: {
           travelDate,
-          status: { in: ['PENDING', 'CONFIRMED'] },
+          OR: [
+            { status: 'CONFIRMED' },
+            {
+              status: 'PENDING',
+              OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: new Date() } }],
+            },
+          ],
         },
         select: { seatNumber: true },
       },
@@ -92,6 +104,10 @@ async function prepareLeg(
 
   if (!route || !route.active) {
     throw new Error(`${legType} route is unavailable`);
+  }
+  const scheduledDeparture = getScheduledDeparture(travelDate, route.departureTime);
+  if (scheduledDeparture <= new Date()) {
+    throw new Error(`${legType} scheduled departure has passed`);
   }
 
   const boardingStop = leg.boardingStop?.trim() || null;
@@ -206,15 +222,34 @@ export async function createReturnBookingOrder(
     throw new Error('Return journey must reverse the outbound route');
   }
 
+  const now = new Date();
+  const holdTiers = await getBookingHoldTiers(tx);
+  const outboundDeparture = getScheduledDeparture(outbound.travelDate, outbound.route.departureTime);
+  const returnDeparture = getScheduledDeparture(returnLeg.travelDate, returnLeg.route.departureTime);
+  const outboundHoldExpiresAt = calculateOnlineHoldDeadline(now, outboundDeparture, holdTiers);
+  const returnHoldExpiresAt = calculateOnlineHoldDeadline(now, returnDeparture, holdTiers);
+  const orderHoldExpiresAt = new Date(Math.min(
+    outboundHoldExpiresAt.getTime(),
+    returnHoldExpiresAt.getTime()
+  ));
+
   const totalAmount = outbound.totalAmount + returnLeg.totalAmount;
   const order = await tx.bookingOrder.create({
-    data: { userId, type: 'RETURN', totalAmount },
+    data: {
+      userId,
+      type: 'RETURN',
+      totalAmount,
+      holdExpiresAt: orderHoldExpiresAt,
+    },
   });
 
   const createdBookings: Array<Prisma.BookingGetPayload<{
     include: { route: { include: { bus: true; operator: true } } };
   }>> = [];
-  for (const leg of [outbound, returnLeg]) {
+  for (const [leg, holdExpiresAt] of [
+    [outbound, outboundHoldExpiresAt],
+    [returnLeg, returnHoldExpiresAt],
+  ] as const) {
     for (const bookingInput of leg.bookings) {
       const booking = await tx.booking.create({
         data: {
@@ -222,6 +257,7 @@ export async function createReturnBookingOrder(
           userId,
           bookingOrderId: order.id,
           legType: leg.legType,
+          holdExpiresAt,
           boardingStop: leg.boardingStop,
           alightingStop: leg.alightingStop,
           qrCode: '',

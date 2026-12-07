@@ -19,8 +19,61 @@ import { useAuth } from '../../contexts/AuthContext';
 import { offlineStorage } from '../../services/offlineStorage';
 import { notificationService } from '../../services/notificationService';
 import { format } from 'date-fns';
+import CustomerSupportButton from '../../components/CustomerSupportButton';
 
 type PaymentMethod = 'pesapal' | 'cash';
+type DeadlineTrip = {
+  travelDate?: string | Date;
+  route?: { departureTime?: string } | null;
+};
+
+function formatDeadline(value?: string | null): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat('en-UG', {
+    timeZone: 'Africa/Kampala',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(date);
+}
+
+function formatCashReleaseDeadline(trips: DeadlineTrip[]): string | null {
+  const departures = trips
+    .map((trip) => {
+      const departureTime = trip.route?.departureTime;
+      if (!trip.travelDate || !departureTime || !/^([01]\d|2[0-3]):([0-5]\d)$/.test(departureTime)) {
+        return null;
+      }
+
+      const travelDate = trip.travelDate instanceof Date ? trip.travelDate : new Date(trip.travelDate);
+      if (Number.isNaN(travelDate.getTime())) return null;
+
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Kampala',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(travelDate);
+      const year = parts.find((part) => part.type === 'year')?.value;
+      const month = parts.find((part) => part.type === 'month')?.value;
+      const day = parts.find((part) => part.type === 'day')?.value;
+      if (!year || !month || !day) return null;
+
+      const departure = new Date(`${year}-${month}-${day}T${departureTime}:00+03:00`);
+      return Number.isNaN(departure.getTime()) ? null : departure;
+    })
+    .filter((departure): departure is Date => departure !== null)
+    .sort((left, right) => left.getTime() - right.getTime())[0];
+
+  return departures
+    ? new Intl.DateTimeFormat('en-UG', {
+        timeZone: 'Africa/Kampala',
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }).format(departures)
+    : null;
+}
 
 export default function PaymentScreen({ route, navigation }: any) {
   const { route: routeData, passengers, searchParams, selectedSeats, seatClassIds, totalAmount, isRetry, booking: existingBooking, bookingOrder: existingOrder, tripContext } = route.params;
@@ -47,20 +100,45 @@ export default function PaymentScreen({ route, navigation }: any) {
   const isReturnOrder = tripContext?.journeyType === 'return' || Boolean(existingOrder);
   const displayTotalAmount = Number(existingOrder?.totalAmount || 0)
     || Number(totalAmount || 0) + Number(tripContext?.outboundLeg?.totalAmount || 0);
+  const selectedSeatCount = existingOrder?.bookings?.length
+    || (tripContext?.outboundLeg?.selectedSeats?.length || 0)
+      + (tripContext?.returnLeg?.selectedSeats?.length || selectedSeats.length);
   
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>('cash');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [loading, setLoading] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
-  const [paymentStatus, setPaymentStatus] = useState<'pending' | 'registered' | 'success' | 'failed'>('pending');
+  const [paymentStatus, setPaymentStatus] = useState<'quoting' | 'pending' | 'registered' | 'success' | 'failed'>('pending');
   const [paymentId, setPaymentId] = useState<string | null>(null);
   const [feeQuote, setFeeQuote] = useState<any>(null);
   const [feeQuoteMethod, setFeeQuoteMethod] = useState<PaymentMethod | null>(null);
   const [activeBooking, setActiveBooking] = useState<any>(existingBooking || null);
   const [activeBookings, setActiveBookings] = useState<any[]>(existingOrder?.bookings || (existingBooking ? [existingBooking] : []));
   const [activeOrder, setActiveOrder] = useState<any>(existingOrder || null);
+  const [paymentHoldExpiresAt, setPaymentHoldExpiresAt] = useState<string | null>(
+    existingOrder?.holdExpiresAt || existingBooking?.holdExpiresAt || null
+  );
   const [showWebView, setShowWebView] = useState(false);
   const [pesapalUrl, setPesapalUrl] = useState('');
+  const holdDeadlineCandidates = [
+    paymentHoldExpiresAt,
+    activeOrder?.holdExpiresAt,
+    ...activeBookings.map((booking) => booking.holdExpiresAt),
+  ].filter((value): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value)));
+  const activeHoldDeadline = holdDeadlineCandidates.sort(
+    (left, right) => Date.parse(left) - Date.parse(right)
+  )[0] || null;
+  const cashDeadlineTrips: DeadlineTrip[] = existingOrder?.bookings?.length
+    ? existingOrder.bookings
+    : existingBooking
+      ? [existingBooking]
+      : tripContext?.journeyType === 'return'
+        ? [tripContext.outboundLeg, tripContext.returnLeg].map((leg: any) => ({
+            travelDate: leg.searchParams.date,
+            route: leg.route,
+          }))
+        : [{ travelDate: searchParams.date, route: routeData }];
+  const cashReleaseDeadline = formatCashReleaseDeadline(cashDeadlineTrips);
   const [passengerDetails, setPassengerDetails] = useState(() => Array.from(
     { length: passengerCount },
     (_, index) => ({
@@ -162,7 +240,7 @@ export default function PaymentScreen({ route, navigation }: any) {
 
     setLoading(true);
     setShowPaymentModal(true);
-    setPaymentStatus('pending');
+    setPaymentStatus(!feeQuote || feeQuoteMethod !== selectedMethod ? 'quoting' : 'pending');
 
     try {
       // Map payment method to backend format
@@ -258,8 +336,8 @@ export default function PaymentScreen({ route, navigation }: any) {
         });
         setFeeQuote(quoteResponse.data);
         setFeeQuoteMethod(selectedMethod);
+        setShowPaymentModal(false);
         setLoading(false);
-        setPaymentStatus('pending');
         return;
       }
       const confirmationLegs = createdOrder
@@ -285,6 +363,8 @@ export default function PaymentScreen({ route, navigation }: any) {
           method: 'CASH',
         });
         applyPaymentOrderResponse(cashPaymentResponse.data);
+        const holdExpiresAt = cashPaymentResponse.data.holdExpiresAt || null;
+        setPaymentHoldExpiresAt(holdExpiresAt);
         cashPaymentReference = cashPaymentResponse.data.paymentReference || null;
         setPaymentStatus('registered');
         setLoading(false);
@@ -307,6 +387,8 @@ export default function PaymentScreen({ route, navigation }: any) {
             bookingOrder: createdOrder,
             route: routeData,
             searchParams,
+            paymentId: cashPaymentResponse.data.paymentId,
+            holdExpiresAt: cashPaymentResponse.data.holdExpiresAt,
             paymentRef: cashPaymentReference || 'CASH-' + createdBooking.id,
             isCashPayment: true,
             feeQuote: cashPaymentResponse.data.feeQuote || feeQuote,
@@ -327,6 +409,7 @@ export default function PaymentScreen({ route, navigation }: any) {
       const paymentResponse = await bookingsApi.initiatePayment(paymentData);
       applyPaymentOrderResponse(paymentResponse.data);
       setPaymentId(paymentResponse.data.paymentId || null);
+      setPaymentHoldExpiresAt(paymentResponse.data.holdExpiresAt || null);
       
       // Check if we have a checkout URL (PesaPal redirect flow)
       if (paymentResponse.data.checkoutUrl) {
@@ -394,6 +477,8 @@ export default function PaymentScreen({ route, navigation }: any) {
             bookingOrder: createdOrder,
             route: routeData,
             searchParams,
+            paymentId: paymentResponse.data.paymentId,
+            holdExpiresAt: paymentResponse.data.holdExpiresAt || null,
             paymentRef: paymentResponse.data.paymentReference,
             isPaymentPending: true,
             feeQuote: paymentResponse.data.feeQuote || feeQuote,
@@ -411,6 +496,8 @@ export default function PaymentScreen({ route, navigation }: any) {
       
       if (error.response?.data?.message) {
         errorMessage = error.response.data.message;
+      } else if (error.response?.data?.error) {
+        errorMessage = error.response.data.error;
       }
       
       // Handle seat already booked error
@@ -490,7 +577,7 @@ export default function PaymentScreen({ route, navigation }: any) {
               { backgroundColor: method.color },
             ]}
           >
-            <Ionicons name={method.icon} size={24} color={method.textColor} />
+            <Ionicons name={method.icon as any} size={24} color={method.textColor} />
           </View>
           <Text style={styles.paymentMethodName}>{method.name}</Text>
         </View>
@@ -514,7 +601,7 @@ export default function PaymentScreen({ route, navigation }: any) {
           <Ionicons name="arrow-back" size={24} color="#1F2937" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>{isRetry ? 'Complete Payment' : 'Payment'}</Text>
-        <View style={{ width: 24 }} />
+        <CustomerSupportButton compact message="I need help with my booking payment." />
       </View>
 
       <ScrollView style={styles.scrollView}>
@@ -594,7 +681,7 @@ export default function PaymentScreen({ route, navigation }: any) {
             <Text style={styles.summaryValue}>
               {feeQuote && feeQuoteMethod === selectedMethod
                 ? `UGX ${Number(feeQuote.feeAmount).toLocaleString()}`
-                : 'Calculated before payment'}
+                : 'Shown before confirmation'}
             </Text>
           </View>
           <View style={[styles.summaryRow, styles.totalRow]}>
@@ -646,7 +733,8 @@ export default function PaymentScreen({ route, navigation }: any) {
             <View style={styles.infoBox}>
               <Ionicons name="information-circle-outline" size={20} color="#7C3AED" />
               <Text style={styles.infoText}>
-                You will be redirected to PesaPal secure checkout where you can pay with Card, Bank Transfer, or Mobile Money.
+                Your seats are held while you complete PesaPal checkout. Complete payment, then return to TransConnect to check the status. Your ticket is confirmed only after payment is verified.
+                {activeHoldDeadline ? ` Seat hold deadline: ${formatDeadline(activeHoldDeadline)}.` : ''}
               </Text>
             </View>
           </View>
@@ -657,7 +745,7 @@ export default function PaymentScreen({ route, navigation }: any) {
             <View style={styles.infoBox}>
               <Ionicons name="information-circle-outline" size={20} color="#10B981" />
               <Text style={styles.infoText}>
-                After confirming, pay at the operator office or at boarding. Present your booking reference.
+                Reserve the seat now, then pay at the operator office or boarding point. The cash reservation expires at {cashReleaseDeadline || 'the scheduled departure'}; until the operator records payment, your booking is not a paid ticket. Present your booking reference when paying.
               </Text>
             </View>
           </View>
@@ -695,8 +783,10 @@ export default function PaymentScreen({ route, navigation }: any) {
               <Text style={styles.payButtonText}>
                 {user
                   ? feeQuote && feeQuoteMethod === selectedMethod
-                    ? `Confirm payment · UGX ${Number(feeQuote.totalAmount).toLocaleString()}`
-                    : `Review total · UGX ${displayTotalAmount.toLocaleString()}`
+                    ? `${selectedMethod === 'cash'
+                      ? selectedSeatCount > 1 ? `Reserve all ${selectedSeatCount} seats` : 'Reserve Seat'
+                      : selectedSeatCount > 1 ? `Pay for all ${selectedSeatCount} seats` : 'Pay'} · UGX ${Number(feeQuote.totalAmount).toLocaleString()}`
+                    : `Review total & hold seats · UGX ${displayTotalAmount.toLocaleString()}`
                   : 'Verify phone & continue'}
               </Text>
               <Ionicons name="arrow-forward" size={20} color="#FFFFFF" />
@@ -713,14 +803,23 @@ export default function PaymentScreen({ route, navigation }: any) {
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
+            {paymentStatus === 'quoting' && (
+              <>
+                <ActivityIndicator size="large" color="#3B82F6" />
+                <Text style={styles.modalTitle}>Preparing your total</Text>
+                <Text style={styles.modalText}>Calculating configured booking and payment fees before you confirm.</Text>
+              </>
+            )}
             {paymentStatus === 'pending' && (
               <>
                 <ActivityIndicator size="large" color="#3B82F6" />
-                <Text style={styles.modalTitle}>Processing Payment</Text>
+                <Text style={styles.modalTitle}>
+                  {selectedMethod === 'cash' ? 'Registering Booking' : 'Processing Payment'}
+                </Text>
                 <Text style={styles.modalText}>
                   {selectedMethod === 'pesapal' 
                     ? 'Redirecting to PesaPal secure checkout...' 
-                    : 'Processing your payment...'}
+                      : 'Registering your cash booking...'}
                 </Text>
               </>
             )}
@@ -739,9 +838,14 @@ export default function PaymentScreen({ route, navigation }: any) {
                 <Text style={styles.modalTitle}>Booking Received</Text>
                 <Text style={styles.modalText}>
                   {selectedMethod === 'cash'
-                    ? 'Payment is pending. Your booking will be confirmed after the operator records your cash payment.'
-                    : 'Payment is still pending. Your booking will be confirmed when payment is verified.'}
+                    ? 'Awaiting cash payment. This booking is not confirmed until the operator records your payment.'
+                    : 'Payment submitted. We are checking with the provider. Your booking is not confirmed until payment succeeds.'}
                 </Text>
+                {paymentHoldExpiresAt && (
+                  <Text style={styles.modalText}>
+                    Seat hold deadline: {formatDeadline(paymentHoldExpiresAt) || 'scheduled departure'}
+                  </Text>
+                )}
               </>
             )}
             {paymentStatus === 'failed' && (
@@ -827,6 +931,7 @@ export default function PaymentScreen({ route, navigation }: any) {
                   let paymentConfirmed = false;
                   let paymentFailed = false;
                   let paymentReference = paymentId || 'PESAPAL-PENDING';
+                  let holdExpiresAt: string | null = null;
                   let confirmedAmount = feeQuote.totalAmount;
                   let confirmedFeeQuote = feeQuote;
                   let confirmedBookings = activeBookings;
@@ -835,6 +940,8 @@ export default function PaymentScreen({ route, navigation }: any) {
                       const paymentStatusResponse = await paymentsApi.getPaymentStatus(paymentId);
                       paymentConfirmed = paymentStatusResponse.data.status === 'COMPLETED';
                       paymentFailed = paymentStatusResponse.data.status === 'FAILED';
+                      holdExpiresAt = paymentStatusResponse.data.holdExpiresAt || null;
+                      setPaymentHoldExpiresAt(holdExpiresAt);
                       paymentReference = paymentStatusResponse.data.reference || paymentReference;
                       confirmedAmount = paymentStatusResponse.data.amount || confirmedAmount;
                       confirmedFeeQuote = paymentStatusResponse.data.feeQuote || confirmedFeeQuote;
@@ -980,6 +1087,7 @@ const styles = StyleSheet.create({
   summaryRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    gap: 8,
     marginBottom: 12,
   },
   summaryLabel: {
@@ -990,6 +1098,8 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
     color: '#1F2937',
+    flexShrink: 1,
+    textAlign: 'right',
   },
   totalRow: {
     flexDirection: 'row',

@@ -58,6 +58,31 @@ export interface PesapalIPNPayload {
   orderNotificationType: string;
 }
 
+export function mapPesapalTransactionStatus(
+  statusCode: number,
+  description?: string,
+): PesapalTransactionStatus['paymentStatus'] {
+  const statusMap: Record<number, PesapalTransactionStatus['paymentStatus']> = {
+    0: 'INVALID',
+    1: 'COMPLETED',
+    2: 'FAILED',
+    3: 'REVERSED',
+  };
+  const descriptionStatus = String(description || '').trim().toUpperCase();
+  const statusFromDescription = descriptionStatus === 'PENDING'
+    ? 'PENDING'
+    : descriptionStatus === 'COMPLETED'
+      ? 'COMPLETED'
+      : descriptionStatus === 'FAILED'
+        ? 'FAILED'
+        : descriptionStatus === 'REVERSED'
+          ? 'REVERSED'
+          : descriptionStatus === 'INVALID'
+            ? 'INVALID'
+            : undefined;
+  return statusFromDescription || statusMap[statusCode] || 'INVALID';
+}
+
 // ── Service ──────────────────────────────────────────────────────────────────
 
 export class PesapalService {
@@ -207,18 +232,11 @@ export class PesapalService {
 
     const d = response.data;
 
-    // PesaPal status_code: 1=COMPLETED, 2=FAILED, 3=REVERSED, 0=PENDING/INVALID
-    const statusMap: Record<number, PesapalTransactionStatus['paymentStatus']> = {
-      1: 'COMPLETED',
-      2: 'FAILED',
-      3: 'REVERSED',
-      0: 'PENDING',
-    };
-
+    // PesaPal documents 0=INVALID, 1=COMPLETED, 2=FAILED, 3=REVERSED.
     return {
       orderTrackingId:  d.order_tracking_id,
       merchantReference: d.merchant_reference,
-      paymentStatus:    statusMap[d.status_code] ?? 'PENDING',
+      paymentStatus:    mapPesapalTransactionStatus(Number(d.status_code), d.payment_status_description),
       paymentMethod:    d.payment_method || '',
       amount:           d.amount,
       currency:         d.currency,

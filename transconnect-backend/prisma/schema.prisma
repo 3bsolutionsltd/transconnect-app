@@ -26,6 +26,12 @@ enum BookingStatus {
   CONFIRMED
   CANCELLED
   COMPLETED
+  EXPIRED
+}
+
+enum BookingReservationStatus {
+  ACTIVE
+  EXPIRED
 }
 
 enum BookingOrderType {
@@ -44,6 +50,15 @@ enum PaymentStatus {
   COMPLETED
   FAILED
   REFUNDED
+}
+
+enum PaymentReconciliationStatus {
+  PENDING
+  PROCESSING
+  RESOLVED
+  MANUAL_REVIEW
+  AWAITING_APPROVAL
+  UNRESOLVED
 }
 
 enum PaymentMethod {
@@ -91,6 +106,8 @@ model User {
   bookingOrders           BookingOrder[]
   rides                   Ride[]
   payments                Payment[]
+  paymentReviewRequests   PaymentReconciliation[]     @relation("PaymentReviewRequests")
+  paymentReviewApprovals  PaymentReconciliation[]     @relation("PaymentReviewApprovals")
   operator                Operator?
   operatorUser            OperatorUser?
   notifications           Notification[]
@@ -351,26 +368,30 @@ model RouteStop {
 }
 
 model BookingOrder {
-  id                  String                 @id @default(cuid())
-  userId              String                 @map("user_id")
-  type                BookingOrderType       @default(RETURN)
-  paymentStatus       PaymentStatus          @default(PENDING) @map("payment_status")
-  totalAmount         Float                  @map("total_amount")
-  discountType        BookingAdjustmentType? @map("discount_type")
-  discountValue       Float?                 @map("discount_value")
-  discountAmount      Float                  @default(0) @map("discount_amount")
-  discountReason      String?                @map("discount_reason")
-  discountAppliedById String?                @map("discount_applied_by_id")
-  discountAppliedAt   DateTime?              @map("discount_applied_at")
-  createdAt           DateTime               @default(now()) @map("created_at")
-  updatedAt           DateTime               @updatedAt @map("updated_at")
+  id                  String                   @id @default(cuid())
+  userId              String                   @map("user_id")
+  type                BookingOrderType         @default(RETURN)
+  paymentStatus       PaymentStatus            @default(PENDING) @map("payment_status")
+  reservationStatus   BookingReservationStatus @default(ACTIVE) @map("reservation_status")
+  totalAmount         Float                    @map("total_amount")
+  discountType        BookingAdjustmentType?   @map("discount_type")
+  discountValue       Float?                   @map("discount_value")
+  discountAmount      Float                    @default(0) @map("discount_amount")
+  discountReason      String?                  @map("discount_reason")
+  discountAppliedById String?                  @map("discount_applied_by_id")
+  discountAppliedAt   DateTime?                @map("discount_applied_at")
+  holdExpiresAt       DateTime?                @map("hold_expires_at")
+  expiredAt           DateTime?                @map("expired_at")
+  createdAt           DateTime                 @default(now()) @map("created_at")
+  updatedAt           DateTime                 @updatedAt @map("updated_at")
 
-  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user     User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
   bookings Booking[]
   payment  Payment?
   payments PaymentBookingOrder[]
 
   @@index([userId, createdAt])
+  @@index([reservationStatus, holdExpiresAt])
   @@map("booking_orders")
 }
 
@@ -383,6 +404,7 @@ model Booking {
   seatNumber         String
   travelDate         DateTime
   status             BookingStatus   @default(PENDING)
+  holdExpiresAt      DateTime?       @map("hold_expires_at")
   qrCode             String
   totalAmount        Float
   passengerFirstName String?         @map("passenger_first_name")
@@ -469,13 +491,48 @@ model Payment {
   updatedAt      DateTime      @updatedAt
 
   // Relations
-  booking      Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  bookingOrder BookingOrder? @relation(fields: [bookingOrderId], references: [id], onDelete: SetNull)
-  bookingOrders PaymentBookingOrder[]
-  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  webhookLogs  WebhookLog[]
+  booking        Booking                @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingOrder   BookingOrder?          @relation(fields: [bookingOrderId], references: [id], onDelete: SetNull)
+  bookingOrders  PaymentBookingOrder[]
+  user           User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  webhookLogs    WebhookLog[]
+  reconciliation PaymentReconciliation?
 
   @@map("payments")
+}
+
+model PaymentReconciliation {
+  id                            String                      @id @default(cuid())
+  paymentId                     String                      @unique @map("payment_id")
+  providerTrackingId            String?                     @unique @map("provider_tracking_id")
+  merchantReference             String?                     @map("merchant_reference")
+  status                        PaymentReconciliationStatus @default(PENDING)
+  attemptCount                  Int                         @default(0) @map("attempt_count")
+  firstCheckedAt                DateTime?                   @map("first_checked_at")
+  lastCheckedAt                 DateTime?                   @map("last_checked_at")
+  nextCheckAt                   DateTime?                   @map("next_check_at")
+  leaseToken                    String?                     @map("lease_token")
+  leaseExpiresAt                DateTime?                   @map("lease_expires_at")
+  lastProviderStatus            String?                     @map("last_provider_status")
+  lastError                     String?                     @map("last_error")
+  reviewReason                  String?                     @map("review_reason")
+  confirmationRequestedByUserId String?                     @map("confirmation_requested_by_user_id")
+  confirmationRequestedAt       DateTime?                   @map("confirmation_requested_at")
+  confirmationReason            String?                     @map("confirmation_reason")
+  confirmationEvidence          String?                     @map("confirmation_evidence")
+  confirmationApprovedByUserId  String?                     @map("confirmation_approved_by_user_id")
+  confirmationApprovedAt        DateTime?                   @map("confirmation_approved_at")
+  resolvedAt                    DateTime?                   @map("resolved_at")
+  createdAt                     DateTime                    @default(now()) @map("created_at")
+  updatedAt                     DateTime                    @updatedAt @map("updated_at")
+
+  payment                 Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  confirmationRequestedBy User?   @relation("PaymentReviewRequests", fields: [confirmationRequestedByUserId], references: [id], onDelete: SetNull)
+  confirmationApprovedBy  User?   @relation("PaymentReviewApprovals", fields: [confirmationApprovedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([status, nextCheckAt])
+  @@index([status, updatedAt])
+  @@map("payment_reconciliations")
 }
 
 model PaymentBookingOrder {
@@ -504,6 +561,15 @@ model PaymentFeeConfig {
   @@map("payment_fee_configs")
 }
 
+model BookingHoldPolicy {
+  id              String   @id @default("global")
+  onlineHoldTiers Json     @map("online_hold_tiers")
+  updatedById     String?  @map("updated_by_id")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@map("booking_hold_policies")
+}
+
 enum BookingAdjustmentType {
   FIXED
   PERCENTAGE
@@ -516,33 +582,33 @@ enum BookingChargeApplicationScope {
 }
 
 model BookingOtherChargeConfig {
-  id                String                       @id @default(cuid())
-  name              String
-  amountType        BookingAdjustmentType        @map("amount_type")
-  applicationScope  BookingChargeApplicationScope @default(PER_BOOKING_ORDER) @map("application_scope")
-  value             Float
-  enabled           Boolean                      @default(true)
-  updatedById       String?                      @map("updated_by_id")
-  createdAt         DateTime                     @default(now()) @map("created_at")
-  updatedAt         DateTime                     @updatedAt @map("updated_at")
+  id               String                        @id @default(cuid())
+  name             String
+  amountType       BookingAdjustmentType         @map("amount_type")
+  applicationScope BookingChargeApplicationScope @default(PER_BOOKING_ORDER) @map("application_scope")
+  value            Float
+  enabled          Boolean                       @default(true)
+  updatedById      String?                       @map("updated_by_id")
+  createdAt        DateTime                      @default(now()) @map("created_at")
+  updatedAt        DateTime                      @updatedAt @map("updated_at")
 
   @@map("booking_other_charge_configs")
 }
 
 model CustomerCommunicationSettings {
-  id                       String   @id
-  bookingEmailRecipients   String   @default("[\"bookings@transconnect.app\"]") @map("booking_email_recipients")
-  paymentEmailRecipients   String   @default("[\"payments@transconnect.app\"]") @map("payment_email_recipients")
-  telegramChatIds          String   @default("[]") @map("telegram_chat_ids")
-  telegramBookingsEnabled  Boolean  @default(false) @map("telegram_bookings_enabled")
-  telegramPaymentsEnabled  Boolean  @default(false) @map("telegram_payments_enabled")
-  whatsappNumber           String?  @map("whatsapp_number")
-  supportEmail             String   @default("support@transconnect.app") @map("support_email")
-  supportPhone             String?  @map("support_phone")
-  supportHours             String?  @map("support_hours")
-  ticketInstructions       String   @default("Arrive at least 15 minutes before departure.\nBring a valid ID for verification.\nShow your QR ticket when boarding.\nNo refunds are available after departure.") @map("ticket_instructions") @db.Text
-  updatedById              String?  @map("updated_by_id")
-  updatedAt                DateTime @updatedAt @map("updated_at")
+  id                      String   @id
+  bookingEmailRecipients  String   @default("[\"bookings@transconnect.app\"]") @map("booking_email_recipients")
+  paymentEmailRecipients  String   @default("[\"payments@transconnect.app\"]") @map("payment_email_recipients")
+  telegramChatIds         String   @default("[]") @map("telegram_chat_ids")
+  telegramBookingsEnabled Boolean  @default(false) @map("telegram_bookings_enabled")
+  telegramPaymentsEnabled Boolean  @default(false) @map("telegram_payments_enabled")
+  whatsappNumber          String?  @map("whatsapp_number")
+  supportEmail            String   @default("support@transconnect.app") @map("support_email")
+  supportPhone            String?  @map("support_phone")
+  supportHours            String?  @map("support_hours")
+  ticketInstructions      String   @default("Arrive at least 15 minutes before departure.\nBring a valid ID for verification.\nShow your QR ticket when boarding.\nNo refunds are available after departure.") @map("ticket_instructions") @db.Text
+  updatedById             String?  @map("updated_by_id")
+  updatedAt               DateTime @updatedAt @map("updated_at")
 
   @@map("customer_communication_settings")
 }

@@ -16,9 +16,18 @@ import {
   createSupportPaymentRequest,
   SupportPaymentLinkError,
 } from '../services/support-payment-request.service';
-import { getPesapalService } from '../services/pesapal.service';
-import QRCode from 'qrcode';
-import crypto from 'crypto';
+import {
+  calculateCashHoldDeadline,
+  calculateOnlineHoldDeadline,
+  getBookingHoldTiers,
+  getScheduledDeparture,
+} from '../services/booking-hold-policy.service';
+import { persistPaymentState } from '../services/payment-state.service';
+import {
+  ensurePesapalReconciliation,
+  flagPesapalReconciliationMismatch,
+  refreshPesapalReconciliation,
+} from '../services/payment-reconciliation.service';
 
 const router = Router();
 const notificationService = NotificationService.getInstance();
@@ -33,6 +42,7 @@ router.get('/support/eligible-bookings', [
   }
 
   try {
+    const now = new Date();
     const bookings = await prisma.booking.findMany({
       where: {
         status: 'PENDING',
@@ -65,6 +75,13 @@ router.get('/support/eligible-bookings', [
       bookings: bookings
         .filter((booking) => {
           const order = booking.bookingOrder;
+          if (
+            (booking.holdExpiresAt && booking.holdExpiresAt <= now) ||
+            (order && (
+              order.reservationStatus !== 'ACTIVE' ||
+              (order.holdExpiresAt && order.holdExpiresAt <= now)
+            ))
+          ) return false;
           const paymentStatuses = [
             order?.payment?.status,
             ...(order?.payments.map((link) => link.payment.status) || []),
@@ -166,69 +183,11 @@ router.post('/support/request', [
     }
 
     const message = error instanceof Error ? error.message : 'Failed to create support payment request';
-    const status = /select|booking|pending|passenger|email|payment in progress|unique/i.test(message) ? 400 : 500;
+    const status = /select|booking|pending|passenger|email|payment in progress|unique|hold|expired/i.test(message) ? 400 : 500;
     console.error('Error creating support payment request:', error);
     return res.status(status).json({ error: status === 400 ? message : 'Failed to create support payment request' });
   }
 });
-
-async function persistPaymentState(
-  payment: { id: string; bookingId: string; bookingOrderId?: string | null },
-  status: PaymentStatus,
-  paymentData: Omit<Prisma.PaymentUpdateInput, 'status'> = {}
-) {
-  const bookingStatus = status === 'COMPLETED' ? 'CONFIRMED' : null;
-  const paymentOrderLinks = await prisma.paymentBookingOrder.findMany({
-    where: { paymentId: payment.id },
-    select: { bookingOrderId: true },
-  });
-  const bookingOrderIds = Array.from(new Set([
-    ...(payment.bookingOrderId ? [payment.bookingOrderId] : []),
-    ...paymentOrderLinks.map((link) => link.bookingOrderId),
-  ]));
-
-  if (bookingOrderIds.length > 0) {
-    await prisma.$transaction(async (tx) => {
-      await tx.payment.update({
-        where: { id: payment.id },
-        data: { ...paymentData, status },
-      });
-      await tx.bookingOrder.updateMany({
-        where: { id: { in: bookingOrderIds } },
-        data: { paymentStatus: status },
-      });
-      if (bookingStatus) {
-        await tx.booking.updateMany({
-          where: { bookingOrderId: { in: bookingOrderIds } },
-          data: { status: bookingStatus },
-        });
-      }
-    });
-
-    if (status === 'COMPLETED') {
-      const bookings = await prisma.booking.findMany({
-        where: { bookingOrderId: { in: bookingOrderIds } },
-        select: { id: true },
-      });
-      await Promise.all(bookings.map((booking) => generateBookingQRCode(booking.id)));
-    }
-    return;
-  }
-
-  await prisma.payment.update({
-    where: { id: payment.id },
-    data: { ...paymentData, status },
-  });
-  if (bookingStatus) {
-    await prisma.booking.update({
-      where: { id: payment.bookingId },
-      data: { status: bookingStatus },
-    });
-  }
-  if (status === 'COMPLETED') {
-    await generateBookingQRCode(payment.bookingId);
-  }
-}
 
 router.post('/quote', [
   authenticateToken,
@@ -251,20 +210,32 @@ router.post('/quote', [
     const userId = (req as any).user.id as string;
     let subtotal = 0;
     let discountAmount = 0;
+    let holdExpiresAt: Date | null = null;
+    let holdBookingIds: string[] = [];
+    const now = new Date();
     const chargeBases: PaymentChargeBases = { ticketSubtotals: [], bookingOrderSubtotals: [] };
     if (bookingOrderId) {
       const order = await prisma.bookingOrder.findUnique({
         where: { id: bookingOrderId },
-        include: { bookings: { select: { totalAmount: true } } },
+        include: { bookings: { select: { id: true, totalAmount: true } } },
       });
       if (!order) return res.status(404).json({ error: 'Booking order not found' });
       if (order.userId !== userId) return res.status(403).json({ error: 'Not authorized for this booking order' });
+      if (
+        order.reservationStatus === 'EXPIRED' ||
+        (order.holdExpiresAt && order.holdExpiresAt <= now)
+      ) {
+        return res.status(400).json({ error: 'This booking hold has expired. Select available seats to make a new booking.' });
+      }
+      holdExpiresAt = order.holdExpiresAt;
+      holdBookingIds = order.bookings.map((item) => item.id);
       subtotal = order.totalAmount;
       discountAmount = order.discountAmount;
       chargeBases.bookingOrderSubtotals?.push(order.totalAmount);
       chargeBases.ticketSubtotals?.push(...order.bookings.map((item) => item.totalAmount));
     } else if (Array.isArray(bookingIds)) {
       const uniqueIds = Array.from(new Set(bookingIds));
+      holdBookingIds = uniqueIds;
       if (uniqueIds.length !== bookingIds.length) {
         return res.status(400).json({ error: 'Booking identifiers must be unique' });
       }
@@ -275,10 +246,13 @@ router.post('/quote', [
           userId: true,
           status: true,
           bookingOrderId: true,
+          holdExpiresAt: true,
           totalAmount: true,
           bookingOrder: {
             select: {
               userId: true,
+              reservationStatus: true,
+              holdExpiresAt: true,
               totalAmount: true,
               discountAmount: true,
               bookings: { select: { id: true, status: true, totalAmount: true } },
@@ -289,6 +263,22 @@ router.post('/quote', [
       if (bookings.length !== uniqueIds.length) return res.status(404).json({ error: 'One or more bookings were not found' });
       if (bookings.some((item) => item.userId !== userId)) return res.status(403).json({ error: 'Not authorized for these bookings' });
       if (bookings.some((item) => item.status !== 'PENDING')) return res.status(400).json({ error: 'All bookings must be pending' });
+      if (bookings.some((item) =>
+        (item.holdExpiresAt && item.holdExpiresAt <= now) ||
+        (item.bookingOrder && (
+          item.bookingOrder.reservationStatus === 'EXPIRED' ||
+          (item.bookingOrder.holdExpiresAt && item.bookingOrder.holdExpiresAt <= now)
+        ))
+      )) {
+        return res.status(400).json({ error: 'One or more booking holds have expired. Select available seats to make a new booking.' });
+      }
+      const bookingDeadlines = bookings.flatMap((item) => [
+        item.holdExpiresAt,
+        item.bookingOrder?.holdExpiresAt,
+      ]).filter((deadline): deadline is Date => Boolean(deadline));
+      holdExpiresAt = bookingDeadlines.length
+        ? new Date(Math.min(...bookingDeadlines.map((deadline) => deadline.getTime())))
+        : null;
       const selectedIds = new Set(uniqueIds);
       const countedOrderIds = new Set<string>();
       for (const booking of bookings) {
@@ -318,26 +308,70 @@ router.post('/quote', [
       if (!booking) return res.status(404).json({ error: 'Booking not found' });
       if (booking.userId !== userId) return res.status(403).json({ error: 'Not authorized for this booking' });
       if (booking.status !== 'PENDING') return res.status(400).json({ error: 'Booking must be pending' });
+      if (booking.holdExpiresAt && booking.holdExpiresAt <= now) {
+        return res.status(400).json({ error: 'This booking hold has expired. Select available seats to make a new booking.' });
+      }
       if (booking.bookingOrderId) {
         const order = await prisma.bookingOrder.findUnique({
           where: { id: booking.bookingOrderId },
-          include: { bookings: { select: { totalAmount: true } } },
+          include: { bookings: { select: { id: true, totalAmount: true } } },
         });
         if (!order || order.userId !== userId) return res.status(403).json({ error: 'Not authorized for this booking order' });
+        if (
+          order.reservationStatus === 'EXPIRED' ||
+          (order.holdExpiresAt && order.holdExpiresAt <= now)
+        ) {
+          return res.status(400).json({ error: 'This booking hold has expired. Select available seats to make a new booking.' });
+        }
+        holdExpiresAt = order.holdExpiresAt;
+        holdBookingIds = order.bookings.map((item) => item.id);
         subtotal = order.totalAmount;
         discountAmount = order.discountAmount;
         chargeBases.bookingOrderSubtotals?.push(order.totalAmount);
         chargeBases.ticketSubtotals?.push(...order.bookings.map((item) => item.totalAmount));
       } else {
+        holdBookingIds = [booking.id];
+        holdExpiresAt = booking.holdExpiresAt;
         subtotal = booking.totalAmount;
         chargeBases.ticketSubtotals?.push(booking.totalAmount);
         chargeBases.bookingOrderSubtotals?.push(booking.totalAmount);
       }
     }
 
-    return res.json(await getPaymentFeeQuote(method as PaymentMethod, subtotal, {
+    if (method === PaymentMethod.CASH) {
+      const holdBookings = await prisma.booking.findMany({
+        where: { id: { in: holdBookingIds } },
+        select: {
+          travelDate: true,
+          route: { select: { departureTime: true } },
+        },
+      });
+      if (holdBookings.length !== holdBookingIds.length) {
+        return res.status(404).json({ error: 'One or more bookings were not found' });
+      }
+      try {
+        const cashDeadlines = holdBookings.map((item) =>
+          calculateCashHoldDeadline(
+            getScheduledDeparture(item.travelDate, item.route.departureTime),
+            now,
+          )
+        );
+        holdExpiresAt = new Date(Math.min(...cashDeadlines.map((deadline) => deadline.getTime())));
+      } catch (holdError) {
+        if (holdError instanceof Error && holdError.message === 'Scheduled departure has passed') {
+          return res.status(400).json({ error: holdError.message });
+        }
+        throw holdError;
+      }
+    }
+
+    return res.json({
+      ...(await getPaymentFeeQuote(method as PaymentMethod, subtotal, {
       amount: discountAmount,
-    }, chargeBases));
+      }, chargeBases)),
+      reservationStatus: 'ACTIVE',
+      holdExpiresAt,
+    });
   } catch (error) {
     console.error('Error calculating payment quote:', error);
     return res.status(500).json({ error: 'Failed to calculate payment total' });
@@ -373,6 +407,8 @@ router.post('/initiate', [
     const userId = (req as any).user.id;
     let paymentOrderIds: string[] = [];
     let chargeBases: PaymentChargeBases = { ticketSubtotals: [], bookingOrderSubtotals: [] };
+    const holdDeadlineByBooking = new Map<string, Date>();
+    const holdDeadlineByOrder = new Map<string, Date>();
 
     const identifierCount = Number(Boolean(bookingId)) + Number(Boolean(bookingOrderId)) + Number(Array.isArray(bookingIds));
     if (identifierCount !== 1) {
@@ -436,6 +472,9 @@ router.post('/initiate', [
       if (selectedBookings.some((item) => item.status !== 'PENDING')) {
         return res.status(400).json({ error: 'All bookings must be in pending status' });
       }
+      if (selectedBookings.some((item) => item.holdExpiresAt && item.holdExpiresAt <= new Date())) {
+        return res.status(400).json({ error: 'One or more booking holds have expired. Select available seats to make a new booking.' });
+      }
       const orderIds = Array.from(new Set(
         selectedBookings.map((item) => item.bookingOrderId).filter((id): id is string => Boolean(id))
       ));
@@ -473,14 +512,31 @@ router.post('/initiate', [
         const standaloneOrder = await prisma.$transaction(async (tx) => {
           const currentBookings = await tx.booking.findMany({
             where: { id: { in: standaloneIds }, userId, status: 'PENDING', bookingOrderId: null },
-            select: { id: true, payment: { select: { status: true } } },
+            select: {
+              id: true,
+              holdExpiresAt: true,
+              payment: { select: { status: true } },
+            },
           });
           if (currentBookings.length !== standaloneIds.length ||
-              currentBookings.some((item) => item.payment && item.payment.status !== 'FAILED')) {
+              currentBookings.some((item) =>
+                (item.payment && item.payment.status !== 'FAILED') ||
+                (item.holdExpiresAt && item.holdExpiresAt <= new Date())
+              )) {
             throw new Error('Selected bookings are no longer available for payment');
           }
+          const currentDeadlines = currentBookings
+            .map((item) => item.holdExpiresAt)
+            .filter((deadline): deadline is Date => Boolean(deadline));
           const createdOrder = await tx.bookingOrder.create({
-            data: { userId, type: 'MULTI_SEAT', totalAmount: subtotal },
+            data: {
+              userId,
+              type: 'MULTI_SEAT',
+              totalAmount: subtotal,
+              ...(currentDeadlines.length > 0
+                ? { holdExpiresAt: new Date(Math.min(...currentDeadlines.map((deadline) => deadline.getTime()))) }
+                : {}),
+            },
           });
           const attached = await tx.booking.updateMany({
             where: { id: { in: standaloneIds }, userId, status: 'PENDING', bookingOrderId: null },
@@ -513,10 +569,16 @@ router.post('/initiate', [
       }
       if (orders.some((item) =>
         item.paymentStatus === 'COMPLETED' ||
+        item.reservationStatus === 'EXPIRED' ||
+        (item.holdExpiresAt && item.holdExpiresAt <= new Date()) ||
         item.bookings.length === 0 ||
-        item.bookings.some((ticket) => ticket.status !== 'PENDING' || !selectedIdSet.has(ticket.id))
+        item.bookings.some((ticket) =>
+          ticket.status !== 'PENDING' ||
+          !selectedIdSet.has(ticket.id) ||
+          (ticket.holdExpiresAt && ticket.holdExpiresAt <= new Date())
+        )
       )) {
-        return res.status(400).json({ error: 'Select every pending ticket in each booking order' });
+        return res.status(400).json({ error: 'Select every active pending ticket in each booking order' });
       }
 
       const selectedOrderIds = new Set(
@@ -590,6 +652,53 @@ router.post('/initiate', [
       return res.status(400).json({ error: 'Booking is not in pending status' });
     }
 
+    const now = new Date();
+    const holdOrders = paymentOrderIds.length > 0
+      ? await prisma.bookingOrder.findMany({
+          where: { id: { in: paymentOrderIds } },
+          include: {
+            bookings: {
+              include: { route: { select: { departureTime: true } } },
+            },
+          },
+        })
+      : [];
+    if (holdOrders.some((item) =>
+      item.reservationStatus !== 'ACTIVE' ||
+      (item.holdExpiresAt && item.holdExpiresAt <= now)
+    )) {
+      return res.status(400).json({ error: 'One or more booking holds have expired. Select available seats to make a new booking.' });
+    }
+
+    const holdBookings = holdOrders.length > 0
+      ? holdOrders.flatMap((item) => item.bookings)
+      : [booking];
+    if (holdBookings.some((item: any) =>
+      item.status !== 'PENDING' ||
+      (item.holdExpiresAt && item.holdExpiresAt <= now)
+    )) {
+      return res.status(400).json({ error: 'One or more booking holds have expired. Select available seats to make a new booking.' });
+    }
+
+    const holdTiers = method === 'CASH' ? [] : await getBookingHoldTiers();
+    for (const holdBooking of holdBookings) {
+      const scheduledDeparture = getScheduledDeparture(
+        holdBooking.travelDate,
+        holdBooking.route.departureTime
+      );
+      const holdDeadline = method === 'CASH'
+        ? calculateCashHoldDeadline(scheduledDeparture, now)
+        : holdBooking.holdExpiresAt || calculateOnlineHoldDeadline(now, scheduledDeparture, holdTiers);
+      holdDeadlineByBooking.set(holdBooking.id, holdDeadline);
+
+      if (holdBooking.bookingOrderId) {
+        const currentOrderDeadline = holdDeadlineByOrder.get(holdBooking.bookingOrderId);
+        if (!currentOrderDeadline || holdDeadline < currentOrderDeadline) {
+          holdDeadlineByOrder.set(holdBooking.bookingOrderId, holdDeadline);
+        }
+      }
+    }
+
     const activePayments = paymentOrderIds.length > 0
       ? await prisma.payment.findMany({
           where: {
@@ -649,11 +758,20 @@ router.post('/initiate', [
         const providerResponse = (existingPayment.metadata as {
           providerResponse?: { checkoutUrl?: string };
         } | null)?.providerResponse;
+        const existingHoldDeadlines = [
+          ...holdDeadlineByBooking.values(),
+          ...holdDeadlineByOrder.values(),
+        ];
+        const existingHoldExpiresAt = existingHoldDeadlines.length > 0
+          ? new Date(Math.min(...existingHoldDeadlines.map((deadline) => deadline.getTime())))
+          : null;
 
         return res.json({
           paymentId: existingPayment.id,
           paymentReference: existingPayment.reference,
           status: existingPayment.status,
+          reservationStatus: 'ACTIVE',
+          holdExpiresAt: existingHoldExpiresAt,
           transactionId: existingPayment.transactionId,
           checkoutUrl: providerResponse?.checkoutUrl,
           message: `Payment already initiated for this ${paymentOrderIds.length > 0 ? 'order' : 'booking'}`
@@ -717,6 +835,33 @@ router.post('/initiate', [
 
     // Create payment record
     const payment = await prisma.$transaction(async (tx) => {
+      for (const [holdBookingId, holdDeadline] of holdDeadlineByBooking) {
+        const bookingUpdate = await tx.booking.updateMany({
+          where: {
+            id: holdBookingId,
+            status: 'PENDING',
+            OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: now } }],
+          },
+          data: { holdExpiresAt: holdDeadline },
+        });
+        if (bookingUpdate.count !== 1) {
+          throw new Error('Booking hold expired before payment could be initiated');
+        }
+      }
+      for (const [holdOrderId, holdDeadline] of holdDeadlineByOrder) {
+        const orderUpdate = await tx.bookingOrder.updateMany({
+          where: {
+            id: holdOrderId,
+            reservationStatus: 'ACTIVE',
+            OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: now } }],
+          },
+          data: { holdExpiresAt: holdDeadline },
+        });
+        if (orderUpdate.count !== 1) {
+          throw new Error('Booking order hold expired before payment could be initiated');
+        }
+      }
+
       const createdPayment = await tx.payment.create({
         data: {
           bookingId: booking.id,
@@ -813,6 +958,13 @@ router.post('/initiate', [
             }
           }
         });
+        if (method === PaymentMethod.PESAPAL) {
+          try {
+            await ensurePesapalReconciliation(payment.id);
+          } catch (reconciliationError) {
+            console.error(`[PesaPal] Could not create reconciliation record for payment ${payment.id}:`, reconciliationError);
+          }
+        }
       }
 
       // Get the current payment status and booking (in case it was updated in demo mode)
@@ -844,6 +996,10 @@ router.post('/initiate', [
             include: { route: { select: { origin: true, destination: true, departureTime: true } } },
           })
         : [];
+      const holdDeadlineValues = Array.from(holdDeadlineByBooking.values());
+      const paymentHoldExpiresAt = holdDeadlineValues.length > 0
+        ? new Date(Math.min(...holdDeadlineValues.map((deadline) => deadline.getTime())))
+        : null;
 
       res.json({
         paymentId: payment.id,
@@ -858,6 +1014,8 @@ router.post('/initiate', [
           ? 'Demo payment completed successfully' 
           : (paymentResponse.reason || 'Payment initiated successfully'),
         amount: currentPayment?.amount || payment.amount,
+        reservationStatus: 'ACTIVE',
+        holdExpiresAt: paymentHoldExpiresAt,
         feeQuote,
         qrCode: updatedBooking?.qrCode || null,
         bookingDetails: updatedBooking ? {
@@ -868,6 +1026,16 @@ router.post('/initiate', [
         ...(orderBookings.length > 0 ? { bookings: orderBookings } : {}),
       });
     } catch (error) {
+      if (method === PaymentMethod.PESAPAL && paymentResponse?.transactionId) {
+        console.error(`[PesaPal] Provider accepted payment ${payment.id}, but response finalization failed:`, error);
+        return res.status(502).json({
+          error: 'PesaPal accepted the payment request, but TransConnect could not finish recording its status. Do not start another payment yet; check this booking or contact support.',
+          paymentId: payment.id,
+          paymentReference,
+          retryable: false,
+        });
+      }
+
       // Handle payment provider errors
       if (error instanceof PaymentError) {
         await persistPaymentState(payment, 'FAILED', {
@@ -944,9 +1112,38 @@ router.get('/:paymentId/status', authenticateToken, async (req: Request, res: Re
 
     let currentStatus = payment.status;
     let statusMessage = 'Payment status checked';
+    let completionNeedsReview = false;
+    let reconciliationSnapshot: {
+      status: string;
+      lastCheckedAt: Date | null;
+      nextCheckAt: Date | null;
+    } | null = null;
 
-    // For online payments, verify status with payment gateway
-    if (PaymentGatewayFactory.isOnlinePayment(payment.method) && payment.transactionId) {
+    if (payment.method === PaymentMethod.PESAPAL) {
+      try {
+        const reconciliation = await ensurePesapalReconciliation(payment.id);
+        const result = await refreshPesapalReconciliation(reconciliation.id);
+        const refreshedPayment = await prisma.payment.findUnique({ where: { id: payment.id } });
+        reconciliationSnapshot = await prisma.paymentReconciliation.findUnique({
+          where: { paymentId: payment.id },
+          select: { status: true, lastCheckedAt: true, nextCheckAt: true },
+        });
+        if (refreshedPayment) currentStatus = refreshedPayment.status;
+        completionNeedsReview = 'status' in result && result.status === 'MANUAL_REVIEW';
+        statusMessage = completionNeedsReview
+          ? 'Payment needs review. Your seat is not confirmed until TransConnect completes verification.'
+          : 'PesaPal payment status checked';
+        if ('error' in result) {
+          statusMessage = 'Unable to verify with PesaPal: ' + result.error;
+        } else if ('conflict' in result) {
+          statusMessage = 'Payment status is already being reviewed or reconciled.';
+        }
+      } catch (error) {
+        console.error('Error reconciling PesaPal payment status:', error);
+        statusMessage = 'Unable to verify with PesaPal';
+      }
+    // For other online payments, verify status with their payment gateway.
+    } else if (PaymentGatewayFactory.isOnlinePayment(payment.method) && payment.transactionId) {
       try {
         const provider = PaymentGatewayFactory.getProvider(payment.method);
         
@@ -969,7 +1166,7 @@ router.get('/:paymentId/status', authenticateToken, async (req: Request, res: Re
 
         // Update payment status if changed
         if (newStatus !== payment.status) {
-          await persistPaymentState(payment, newStatus, {
+          const stateApplied = await persistPaymentState(payment, newStatus, {
             metadata: {
               ...(payment.metadata as object || {}),
               lastStatusCheck: new Date().toISOString(),
@@ -977,56 +1174,62 @@ router.get('/:paymentId/status', authenticateToken, async (req: Request, res: Re
             }
           });
 
-          currentStatus = newStatus;
+          if (newStatus === 'COMPLETED' && !stateApplied) {
+            completionNeedsReview = true;
+          } else {
+            currentStatus = newStatus;
 
-          // If payment completed, update booking status
-          if (newStatus === 'COMPLETED') {
-            const booking = await prisma.booking.findUnique({
-              where: { id: payment.bookingId },
-              include: {
-                user: true,
-                route: true
+            // If payment completed, update booking status
+            if (newStatus === 'COMPLETED') {
+              const booking = await prisma.booking.findUnique({
+                where: { id: payment.bookingId },
+                include: {
+                  user: true,
+                  route: true
+                }
+              });
+              if (!booking) {
+                throw new Error(`Booking ${payment.bookingId} was not found after payment completion`);
               }
-            });
-            if (!booking) {
-              throw new Error(`Booking ${payment.bookingId} was not found after payment completion`);
-            }
-            
-            statusMessage = 'Payment completed successfully';
-            console.log(`Payment ${payment.id} completed`);
-            
-            // Send payment success notification
-            try {
-              await notificationService.sendPaymentConfirmation({
-                userId: payment.userId,
-                bookingId: payment.bookingId,
-                passengerName: `${booking.user.firstName} ${booking.user.lastName}`,
-                amount: payment.amount,
-                method: PaymentGatewayFactory.getMethodDisplayName(payment.method),
-                transactionId: payment.transactionId || payment.reference || payment.id,
-              });
-            } catch (notificationError) {
-              console.error('Error sending payment confirmation notification:', notificationError);
-            }
-          } else if (newStatus === 'FAILED') {
-            statusMessage = 'Payment failed';
-            
-            // Send payment failed notification
-            try {
-              await notificationService.sendPaymentFailed({
-                userId: payment.userId,
-                bookingId: payment.bookingId,
-                amount: payment.amount,
-                method: PaymentGatewayFactory.getMethodDisplayName(payment.method),
-                reason: gatewayStatus.message || 'Payment processing failed',
-              });
-            } catch (notificationError) {
-              console.error('Error sending payment failed notification:', notificationError);
+
+              statusMessage = 'Payment completed successfully';
+              console.log(`Payment ${payment.id} completed`);
+
+              // Send payment success notification
+              try {
+                await notificationService.sendPaymentConfirmation({
+                  userId: payment.userId,
+                  bookingId: payment.bookingId,
+                  passengerName: `${booking.user.firstName} ${booking.user.lastName}`,
+                  amount: payment.amount,
+                  method: PaymentGatewayFactory.getMethodDisplayName(payment.method),
+                  transactionId: payment.transactionId || payment.reference || payment.id,
+                });
+              } catch (notificationError) {
+                console.error('Error sending payment confirmation notification:', notificationError);
+              }
+            } else if (newStatus === 'FAILED') {
+              statusMessage = 'Payment failed';
+
+              // Send payment failed notification
+              try {
+                await notificationService.sendPaymentFailed({
+                  userId: payment.userId,
+                  bookingId: payment.bookingId,
+                  amount: payment.amount,
+                  method: PaymentGatewayFactory.getMethodDisplayName(payment.method),
+                  reason: gatewayStatus.message || 'Payment processing failed',
+                });
+              } catch (notificationError) {
+                console.error('Error sending payment failed notification:', notificationError);
+              }
             }
           }
         }
 
-        statusMessage = gatewayStatus.message || statusMessage;
+        statusMessage = completionNeedsReview
+          ? 'The provider reports payment completed, but the seat hold has expired. Contact support for payment review.'
+          : gatewayStatus.message || statusMessage;
       } catch (error) {
         console.error('Error checking payment status with provider:', error);
         // Continue with current status if provider check fails
@@ -1053,6 +1256,27 @@ router.get('/:paymentId/status', authenticateToken, async (req: Request, res: Re
       where: { id: payment.bookingId },
       include: { route: { select: { origin: true, destination: true, departureTime: true } } },
     });
+    const statusOrders = statusOrderIds.length > 0
+      ? await prisma.bookingOrder.findMany({
+          where: { id: { in: statusOrderIds } },
+          select: { reservationStatus: true, holdExpiresAt: true },
+        })
+      : [];
+    const bookingHoldDeadlines = [
+      ...statusOrders.map((item) => item.holdExpiresAt),
+      ...statusBookings.map((item) => item.holdExpiresAt),
+      primaryBooking?.holdExpiresAt ?? null,
+    ].filter((deadline): deadline is Date => Boolean(deadline));
+    const holdExpiresAt = bookingHoldDeadlines.length > 0
+      ? new Date(Math.min(...bookingHoldDeadlines.map((deadline) => deadline.getTime())))
+      : null;
+    const statusCheckedAt = new Date();
+    const reservationStatus = statusOrders.some((item) => item.reservationStatus === 'EXPIRED') ||
+      statusBookings.some((item) => item.status === 'EXPIRED') ||
+      primaryBooking?.status === 'EXPIRED' ||
+      bookingHoldDeadlines.some((deadline) => deadline <= statusCheckedAt)
+      ? 'EXPIRED'
+      : 'ACTIVE';
 
     res.json({
       paymentId: payment.id,
@@ -1066,7 +1290,12 @@ router.get('/:paymentId/status', authenticateToken, async (req: Request, res: Re
       reference: payment.reference,
       transactionId: payment.transactionId,
       createdAt: payment.createdAt,
+      reconciliationStatus: reconciliationSnapshot?.status ?? null,
+      lastCheckedAt: reconciliationSnapshot?.lastCheckedAt ?? null,
+      nextCheckAt: reconciliationSnapshot?.nextCheckAt ?? null,
       message: statusMessage,
+      reservationStatus,
+      holdExpiresAt,
       booking: primaryBooking ? {
         id: primaryBooking.id,
         qrCode: primaryBooking.qrCode || null,
@@ -1154,7 +1383,7 @@ router.post('/webhook/:gateway', async (req: Request, res: Response) => {
     
     // Only update if status has changed
     if (newStatus !== payment.status) {
-      await persistPaymentState(payment, newStatus, {
+      const stateApplied = await persistPaymentState(payment, newStatus, {
         metadata: {
           ...(payment.metadata as object || {}),
           webhookData: webhookData,
@@ -1164,9 +1393,9 @@ router.post('/webhook/:gateway', async (req: Request, res: Response) => {
       });
 
       // Update booking status based on payment status
-      let bookingStatus = payment.booking.status;
-      if (newStatus === 'COMPLETED') {
-        bookingStatus = 'CONFIRMED';
+      if (newStatus === 'COMPLETED' && !stateApplied) {
+        console.error(`Payment ${payment.id} was completed by the provider after its booking hold expired; manual review is required`);
+      } else if (newStatus === 'COMPLETED') {
         
         // Send payment success notification via webhook
         try {
@@ -1188,8 +1417,6 @@ router.post('/webhook/:gateway', async (req: Request, res: Response) => {
           console.error('Error sending webhook payment confirmation notification:', notificationError);
         }
       } else if (newStatus === 'FAILED') {
-        bookingStatus = 'CANCELLED';
-        
         // Send payment failed notification via webhook
         try {
           const user = await prisma.user.findUnique({
@@ -1383,13 +1610,16 @@ router.post('/:paymentId/complete', authenticateToken, async (req: Request, res:
       return res.status(400).json({ error: 'Payment is not in pending status' });
     }
 
-    await persistPaymentState(payment, 'COMPLETED', {
+    const stateApplied = await persistPaymentState(payment, 'COMPLETED', {
       metadata: {
         ...(payment.metadata as object || {}),
         completedManually: true,
         completedAt: new Date().toISOString()
       }
     });
+    if (!stateApplied) {
+      return res.status(409).json({ error: 'The booking hold has expired or is no longer active; payment requires manual review' });
+    }
 
     res.json({ 
       message: 'Payment completed successfully',
@@ -1496,97 +1726,6 @@ router.get('/methods', async (req: Request, res: Response) => {
   }
 });
 
-// Helper function to generate QR code for booking
-async function generateBookingQRCode(bookingId: string): Promise<string | null> {
-  try {
-    const booking = await prisma.booking.findUnique({
-      where: { id: bookingId },
-      include: {
-        route: {
-          include: {
-            bus: {
-              select: {
-                plateNumber: true,
-                model: true
-              }
-            },
-            operator: {
-              select: {
-                companyName: true
-              }
-            }
-          }
-        },
-        user: {
-          select: {
-            firstName: true,
-            lastName: true,
-            email: true
-          }
-        }
-      }
-    });
-
-    if (!booking) {
-      console.error('Booking not found for QR generation:', bookingId);
-      return null;
-    }
-
-    // Generate comprehensive QR data
-    const qrData = {
-      bookingId: booking.id,
-      passengerName: `${booking.user.firstName} ${booking.user.lastName}`,
-      route: `${booking.route.origin} → ${booking.route.destination}`,
-      seatNumber: booking.seatNumber,
-      travelDate: booking.travelDate.toISOString().split('T')[0],
-      busPlate: booking.route.bus.plateNumber,
-      operator: booking.route.operator.companyName,
-      amount: booking.totalAmount,
-      generatedAt: new Date().toISOString(),
-      signature: generateBookingSignature(booking.id, booking.userId)
-    };
-
-    // Generate QR code as a clickable URL so phone cameras open the ticket page
-    const frontendUrl = process.env.FRONTEND_URL || 'https://transconnect.app';
-    const qrCodeDataURL = await QRCode.toDataURL(`${frontendUrl}/ticket/${bookingId}`, {
-      width: 256,
-      margin: 2,
-      color: {
-        dark: '#000000',
-        light: '#FFFFFF'
-      }
-    });
-
-    // Update booking with QR code
-    await prisma.booking.update({
-      where: { id: bookingId },
-      data: { qrCode: qrCodeDataURL }
-    });
-
-    console.log('QR code generated successfully for booking:', bookingId);
-    return qrCodeDataURL;
-  } catch (error) {
-    console.error('Error generating QR code for booking:', bookingId, error);
-    return null;
-  }
-}
-
-// Helper function to generate booking signature
-function generateBookingSignature(bookingId: string, userId: string): string {
-  const secret = process.env.JWT_SECRET || 'default-secret';
-  const data = `${bookingId}:${userId}:${secret}`;
-  
-  // Simple hash function (in production, use crypto.createHash)
-  let hash = 0;
-  for (let i = 0; i < data.length; i++) {
-    const char = data.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash; // Convert to 32-bit integer
-  }
-  
-  return Math.abs(hash).toString(16);
-}
-
 // ── PesaPal IPN (Instant Payment Notification) ──────────────────────────────
 // PesaPal calls this as a GET request when a payment completes.
 // URL format: GET /api/payments/ipn/pesapal?orderTrackingId=xxx&orderMerchantReference=xxx&orderNotificationType=MERCHANT
@@ -1598,11 +1737,6 @@ router.get('/ipn/pesapal', async (req: Request, res: Response) => {
   }
 
   try {
-    // Re-fetch status from PesaPal (never trust the IPN payload alone)
-    const pesapal = getPesapalService();
-    const status = await pesapal.verifyAndGetStatus(orderTrackingId);
-
-    // Find the payment by merchant reference (= our paymentReference)
     const payment = await prisma.payment.findFirst({
       where: { reference: orderMerchantReference },
       include: { booking: { include: { user: true, route: true } } }
@@ -1613,48 +1747,35 @@ router.get('/ipn/pesapal', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Payment not found' });
     }
 
-    if (payment.status === 'COMPLETED' || payment.status === 'FAILED') {
-      // Already processed — PesaPal expects a 200 response regardless
-      return res.status(200).json({ message: 'Already processed' });
+    if (payment.method !== PaymentMethod.PESAPAL) {
+      return res.status(400).json({ error: 'Payment reference is not a PesaPal transaction' });
     }
 
-    const newStatus: PaymentStatus =
-      status.paymentStatus === 'COMPLETED' ? 'COMPLETED' :
-      status.paymentStatus === 'FAILED'    ? 'FAILED'    :
-      status.paymentStatus === 'REVERSED'  ? 'FAILED'    : 'PENDING';
-
-    await persistPaymentState(payment, newStatus, {
-      transactionId: status.confirmationCode || orderTrackingId,
-      metadata: {
-        ...((payment.metadata as object) || {}),
-        pesapalOrderTrackingId: orderTrackingId,
-        pesapalConfirmationCode: status.confirmationCode,
-        pesapalPaymentMethod: status.paymentMethod,
-        pesapalPaymentAccount: status.paymentAccount,
-        ipnProcessedAt: new Date().toISOString(),
-      },
-    });
-
-    if (newStatus === 'COMPLETED') {
-      try {
-        await notificationService.sendPaymentConfirmation({
-          userId: payment.userId,
-          bookingId: payment.bookingId,
-          passengerName: `${payment.booking.user.firstName} ${payment.booking.user.lastName}`,
-          amount: payment.amount,
-          method: 'PesaPal',
-          transactionId: status.confirmationCode || orderTrackingId,
-        });
-      } catch (notifErr) {
-        console.error('[PesaPal IPN] Notification error:', notifErr);
+    const reconciliation = await ensurePesapalReconciliation(payment.id);
+    if (
+      reconciliation.providerTrackingId !== orderTrackingId ||
+      reconciliation.merchantReference !== orderMerchantReference
+    ) {
+      await flagPesapalReconciliationMismatch(payment.id, {
+        trackingId: orderTrackingId,
+        merchantReference: orderMerchantReference,
+      });
+      console.error(`[PesaPal IPN] Identifier mismatch for payment ${payment.id}; queued for manual review`);
+    } else {
+      const result = await refreshPesapalReconciliation(reconciliation.id);
+      if ('error' in result) {
+        console.error(`[PesaPal IPN] Provider status check failed for ${payment.id}: ${result.error}`);
       }
-    } else if (newStatus === 'FAILED') {
-      // The order transition cancels all grouped bookings in one transaction.
     }
 
-    console.log(`[PesaPal IPN] ${orderMerchantReference} → ${newStatus}`);
+    console.log(`[PesaPal IPN] Reconciliation queued for ${orderMerchantReference}`);
     // PesaPal expects a 200 with the orderNotificationType in the response
-    res.status(200).json({ orderNotificationType: req.query.orderNotificationType, orderTrackingId, orderMerchantReference });
+    return res.status(200).json({
+      orderNotificationType: req.query.orderNotificationType,
+      orderTrackingId,
+      orderMerchantReference,
+      status: 200,
+    });
   } catch (error) {
     console.error('[PesaPal IPN] Error processing IPN:', error);
     res.status(500).json({ error: 'IPN processing failed' });

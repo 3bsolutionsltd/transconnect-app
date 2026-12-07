@@ -9,6 +9,7 @@ export interface PaymentProvider {
     status: 'PENDING' | 'SUCCESSFUL' | 'FAILED';
     reason?: string;
     checkoutUrl?: string;
+    providerData?: Record<string, unknown>;
   }>;
   
   getTransactionStatus(transactionId: string, additionalData?: any): Promise<{
@@ -243,6 +244,10 @@ export class PesapalPaymentProvider implements PaymentProvider {
       transactionId: result.orderTrackingId,
       status: 'PENDING' as const,
       checkoutUrl: result.redirectUrl,
+      providerData: {
+        orderTrackingId: result.orderTrackingId,
+        merchantReference: result.merchantReference,
+      },
     };
   }
 
@@ -253,9 +258,9 @@ export class PesapalPaymentProvider implements PaymentProvider {
     const statusMap: Record<string, 'PENDING' | 'SUCCESSFUL' | 'FAILED'> = {
       COMPLETED: 'SUCCESSFUL',
       FAILED:    'FAILED',
-      REVERSED:  'FAILED',
+      REVERSED:  'PENDING',
       PENDING:   'PENDING',
-      INVALID:   'FAILED',
+      INVALID:   'PENDING',
     };
 
     return {

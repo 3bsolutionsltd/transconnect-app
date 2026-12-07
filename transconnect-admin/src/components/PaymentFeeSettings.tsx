@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import BookingHoldPolicySettings from './BookingHoldPolicySettings';
 import BookingOtherChargeSettings from './BookingOtherChargeSettings';
 import CustomerCommunicationSettings from './CustomerCommunicationSettings';
 
@@ -128,6 +129,7 @@ export default function PaymentFeeSettings() {
         {saving ? 'Saving…' : 'Save payment fees'}
       </button>
     </form>
+    <BookingHoldPolicySettings />
     <BookingOtherChargeSettings />
     <CustomerCommunicationSettings />
     </>
