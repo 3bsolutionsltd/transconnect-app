@@ -19,6 +19,12 @@ interface TicketInfo {
   seatNumber: string;
   travelDate: string;
   totalAmount: number;
+  payment?: { status: string; method?: string; reference?: string | null; transactionId?: string | null } | null;
+  bookingOrder?: {
+    paymentStatus: string;
+    payment?: { status: string; method?: string; reference?: string | null; transactionId?: string | null } | null;
+    payments?: Array<{ payment: { status: string; method?: string; reference?: string | null; transactionId?: string | null } }>;
+  } | null;
   serviceClassName?: string | null;
   serviceClassFare?: number | null;
   boardingStop?: string;
@@ -143,8 +149,34 @@ export default function PublicTicketPage() {
 
   const from = ticket.boardingStop || ticket.route.origin;
   const to = ticket.alightingStop || ticket.route.destination;
-  const statusVariant =
-    ticket.status === 'CONFIRMED' ? 'success' : ticket.status === 'PENDING' ? 'warning' : 'error';
+  const linkedPayment = ticket.bookingOrder?.payment
+    || ticket.bookingOrder?.payments?.find(({ payment }) => payment.status === 'COMPLETED')?.payment;
+  const paymentStatus = ticket.bookingOrder?.paymentStatus || linkedPayment?.status || ticket.payment?.status;
+  const paymentMethod = linkedPayment?.method || ticket.payment?.method;
+  const isTicketConfirmed =
+    (ticket.status === 'CONFIRMED' || ticket.status === 'COMPLETED') && paymentStatus === 'COMPLETED';
+  const paymentReference = isTicketConfirmed
+    ? linkedPayment?.transactionId || linkedPayment?.reference || ticket.payment?.transactionId || ticket.payment?.reference
+    : null;
+  const statusVariant = isTicketConfirmed ? 'success' : ticket.status === 'PENDING' ? 'warning' : 'error';
+  const statusLabel = isTicketConfirmed
+    ? 'PAID · CONFIRMED'
+    : ticket.status === 'PENDING'
+      ? 'AWAITING PAYMENT'
+      : ticket.status === 'CONFIRMED'
+        ? 'PAYMENT NOT VERIFIED'
+        : ticket.status;
+  const paymentStatusMessage = isTicketConfirmed
+    ? supportInfo?.paymentConfirmedMessage
+    : ticket.status === 'EXPIRED'
+      ? supportInfo?.paymentExpiredMessage
+      : paymentStatus === 'FAILED'
+        ? supportInfo?.paymentFailedMessage
+        : paymentStatus === 'PROCESSING'
+          ? supportInfo?.paymentProcessingMessage
+          : paymentMethod === 'CASH'
+            ? supportInfo?.cashPaymentMessage
+            : supportInfo?.paymentPendingMessage;
   const busModel = ticket.bus?.model || 'Standard Bus';
   const busAmenities = parseAmenities(ticket.bus?.amenities).slice(0, 3);
 
@@ -163,9 +195,9 @@ export default function PublicTicketPage() {
                   imageClassName="h-5"
                   wordmarkClassName="text-base"
                 />
-                <Badge variant={statusVariant} className="!px-3 !py-1 !text-[10px]">{ticket.status}</Badge>
+                <Badge variant={statusVariant} className="!px-3 !py-1 !text-[10px]">{statusLabel}</Badge>
               </div>
-              <p className="text-white/75 text-xs">Digital Bus Ticket</p>
+              <p className="text-white/75 text-xs">Issued by TransConnect · Digital Bus Ticket</p>
             </div>
 
             <div className="p-6 border-b border-[#ebf1f8]">
@@ -236,12 +268,26 @@ export default function PublicTicketPage() {
               )}
             </div>
 
-            {ticket.qrCode && (
+            {isTicketConfirmed && ticket.qrCode ? (
               <div className="px-6 py-5 text-center border-b border-[#ebf1f8]">
                 <p className="text-xs text-[#8ca4c4] mb-3">Show at boarding gate</p>
                 <img src={ticket.qrCode} alt="Ticket QR Code" className="w-44 h-44 mx-auto" />
               </div>
+            ) : (
+              <div className="border-b border-[#ebf1f8] bg-amber-50 px-6 py-4 text-sm text-amber-900">
+                This reservation is not valid for boarding. {paymentStatusMessage || 'Your QR ticket will be available after payment is confirmed.'}
+              </div>
             )}
+
+            <div className="space-y-2 border-b border-[#ebf1f8] px-6 py-4 text-sm text-[#49617f]">
+              <h2 className="font-bold text-[#14263f]">Operator verification</h2>
+              <p>Operators should verify this booking by scanning its QR code or checking the booking reference in the operator portal. Only tickets shown as PAID · CONFIRMED are valid for boarding. Contact TransConnect support if details do not match.</p>
+            </div>
+            <div className="space-y-2 border-b border-[#ebf1f8] px-6 py-4 text-sm">
+              <p className="font-semibold text-[#14263f]">Payment status: {isTicketConfirmed ? 'PAID · CONFIRMED' : paymentStatus || 'NOT CONFIRMED'}</p>
+              {paymentStatusMessage && <p className="text-[#49617f]">{paymentStatusMessage}</p>}
+              {paymentReference && <p className="break-all text-[#49617f]">Payment reference: {paymentReference}</p>}
+            </div>
 
             {supportInfo && (
               <div className="space-y-4 border-b border-[#ebf1f8] px-6 py-5">
@@ -288,7 +334,7 @@ export default function PublicTicketPage() {
               {busAmenities.length > 0 && (
                 <p className="text-xs text-[#6f86a7] mt-1">Amenities: {busAmenities.join(' • ')}</p>
               )}
-              <p className="text-xs text-[#8ca4c4] mt-2 font-mono">#{bookingId.slice(-8).toUpperCase()}</p>
+              <p className="mt-2 break-all text-xs font-mono text-[#8ca4c4]">Booking reference: {bookingId}</p>
             </div>
           </StyledCard>
         </Container>

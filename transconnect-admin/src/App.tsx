@@ -33,6 +33,7 @@ import MasterBookings from './components/MasterBookings';
 import FieldOperatorDirectory from './components/FieldOperatorDirectory';
 import PaymentFeeSettings from './components/PaymentFeeSettings';
 import PaymentRequestManagement from './components/PaymentRequestManagement';
+import PaymentReconciliationManagement from './components/PaymentReconciliationManagement';
 
 // Dashboard Component
 const Dashboard = () => {
@@ -599,6 +600,7 @@ const AdminLayout = () => {
   const isAdmin = user?.role === 'ADMIN';
   const isMasterFieldOperator = user?.role === 'MASTER_FIELD_OPERATOR';
   const canCreatePaymentRequest = isAdmin || Boolean(user?.permissions?.includes('payments.create_request'));
+  const canReconcilePayments = isAdmin || Boolean(user?.permissions?.includes('payments.reconcile'));
 
   // Admin-only navigation - operators don't see these
   const adminNavigation = isAdmin
@@ -612,6 +614,7 @@ const AdminLayout = () => {
         { name: 'Analytics', href: '/analytics', icon: BarChart3 },
         { name: 'Users', href: '/users', icon: Users },
         { name: 'Payment Requests', href: '/payment-requests', icon: CreditCard },
+        { name: 'Payment Reconciliation', href: '/payment-reconciliation', icon: CreditCard },
         { name: 'Settings', href: '/settings', icon: Settings },
       ]
     : isMasterFieldOperator
@@ -620,11 +623,13 @@ const AdminLayout = () => {
         { name: 'Bookings', href: '/bookings', icon: Calendar },
         { name: 'Operators', href: '/operators-directory', icon: Building2 },
         ...(canCreatePaymentRequest ? [{ name: 'Payment Requests', href: '/payment-requests', icon: CreditCard }] : []),
+        ...(canReconcilePayments ? [{ name: 'Payment Reconciliation', href: '/payment-reconciliation', icon: CreditCard }] : []),
       ]
     : [
         { name: 'Dashboard', href: '/', icon: Home },
         { name: 'Bookings', href: '/bookings', icon: Calendar },
         ...(canCreatePaymentRequest ? [{ name: 'Payment Requests', href: '/payment-requests', icon: CreditCard }] : []),
+        ...(canReconcilePayments ? [{ name: 'Payment Reconciliation', href: '/payment-reconciliation', icon: CreditCard }] : []),
       ];
 
   return (
@@ -762,6 +767,7 @@ const AdminLayout = () => {
               <Route path="/users" element={isAdmin ? <UserManagement /> : <MasterBookings />} />
               <Route path="/operators-directory" element={isMasterFieldOperator ? <FieldOperatorDirectory /> : <MasterBookings />} />
               <Route path="/payment-requests" element={canCreatePaymentRequest ? <PaymentRequestManagement /> : <MasterBookings />} />
+              <Route path="/payment-reconciliation" element={canReconcilePayments ? <PaymentReconciliationManagement /> : <MasterBookings />} />
               <Route path="/settings" element={isAdmin ? <PaymentFeeSettings /> : <MasterBookings />} />
             </Routes>
           </div>

@@ -363,6 +363,8 @@ const OperatorQRScanner = () => {
                 <p><strong>Seat:</strong> {result.bookingDetails?.seatNumber}</p>
                 <p><strong>Bus:</strong> {result.bookingDetails?.busPlate}</p>
                 <p><strong>Operator:</strong> {result.bookingDetails?.operator}</p>
+                <p><strong>Payment:</strong> PAID · CONFIRMED</p>
+                <p className="break-all"><strong>Booking reference:</strong> {result.bookingDetails?.bookingReference}</p>
               </div>
             </div>
           </div>
@@ -421,9 +423,12 @@ const OperatorQRScanner = () => {
               <li>1. Ask passenger to show their <strong>booking confirmation QR code</strong></li>
               <li>2. Click "Start Camera Scanning" and point at the QR code</li>
               <li>3. Wait for automatic scan or upload QR image file</li>
-              <li>4. Check validation result - green = valid, red = invalid</li>
-              <li>5. Allow boarding only for valid tickets</li>
+              <li>4. Check the server validation result and booking reference</li>
+              <li>5. Allow boarding only when the booking is confirmed and payment is completed</li>
             </ol>
+            <p className="mt-3 text-sm text-blue-900">
+              Pending, unpaid, cancelled, or expired bookings are not valid for boarding. For a mismatch or dispute, verify the reference in the operator portal and contact TransConnect support through the official channel.
+            </p>
           </div>
         </div>
       </div>

@@ -18,18 +18,18 @@ export async function sendOtpForIdentifier(identifier: string, channel: OtpChann
 
   // In demo mode, use a fixed OTP for easier testing
   const nodeEnv = process.env.NODE_ENV || 'development';
-  const isDemoMode = process.env.DEMO_MODE === 'true' || nodeEnv === 'development' || nodeEnv === 'test';
-  const otp = isDemoMode ? '123456' : Math.floor(100000 + Math.random() * 900000).toString();
+  const isDemoMode = nodeEnv !== 'production' &&
+    (process.env.DEMO_MODE === 'true' || nodeEnv === 'development' || nodeEnv === 'test');
+  const otp = isDemoMode ? '123456' : generateSecureOtp();
   const expiry = Date.now() + (parseInt(process.env.OTP_EXPIRY || '600') * 1000); // 10 minutes default
 
   otpStore.set(key, { otp, expiry });
 
   // Log for development/debugging
   if (isDemoMode) {
-    console.log(`🧪 [DEMO MODE] Fixed OTP for ${channel}:${identifier}: ${otp} (expires in ${process.env.OTP_EXPIRY || '600'} seconds)`);
-    console.log('💡 Use OTP: 123456 for all OTP checks in demo mode');
+    console.log(`🧪 [DEMO MODE] OTP generated for ${channel} (expires in ${process.env.OTP_EXPIRY || '600'} seconds)`);
   } else {
-    console.log(`OTP generated for ${channel}:${identifier}: ${otp} (expires in ${process.env.OTP_EXPIRY || '600'} seconds)`);
+    console.log(`OTP generated for ${channel} (expires in ${process.env.OTP_EXPIRY || '600'} seconds)`);
   }
 
   return { otp, expiry };
@@ -62,5 +62,5 @@ export async function verifyOtpCode(phone: string, otp: string): Promise<boolean
 }
 
 export function generateSecureOtp(): string {
-  return crypto.randomInt(100000, 999999).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 }

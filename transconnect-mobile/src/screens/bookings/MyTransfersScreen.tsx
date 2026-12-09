@@ -165,9 +165,9 @@ export default function MyTransfersScreen({ navigation }: any) {
               <TouchableOpacity
                 style={styles.cancelBtn}
                 onPress={() => handleCancel(transfer)}
-                disabled={cancelMutation.isPending}
+                disabled={cancelMutation.status === 'pending'}
               >
-                {cancelMutation.isPending ? (
+                {cancelMutation.status === 'pending' ? (
                   <ActivityIndicator size="small" color="#EF4444" />
                 ) : (
                   <>

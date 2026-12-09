@@ -560,6 +560,7 @@ const styles = StyleSheet.create({
   },
   searchRouteInfo: {
     flex: 1,
+    alignItems: 'center',
   },
   routeText: {
     fontSize: 18,
@@ -756,6 +757,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
   },
+  routeInfo: {
+    alignItems: 'center',
+  },
   routeLine: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -773,9 +777,6 @@ const styles = StyleSheet.create({
     height: 2,
     backgroundColor: '#CBD5E1',
     marginHorizontal: 8,
-  },
-  routeInfo: {
-    alignItems: 'center',
   },
   duration: {
     fontSize: 14,

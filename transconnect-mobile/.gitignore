@@ -83,3 +83,9 @@ fastlane/test_output
 
 # Code generation
 *.mocks.dart
+
+# Local design concepts and mockups
+/design-concepts/
+
+# Expo prebuild artifacts
+.expo-prebuild-check/

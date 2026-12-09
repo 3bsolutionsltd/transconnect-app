@@ -9,6 +9,13 @@ import {
 
 const router = Router();
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+type PaymentMessageSettingKey =
+  | 'paymentPendingMessage'
+  | 'paymentProcessingMessage'
+  | 'paymentConfirmedMessage'
+  | 'paymentFailedMessage'
+  | 'paymentExpiredMessage'
+  | 'cashPaymentMessage';
 
 const parseInputList = (value: unknown, validator: (item: string) => boolean): string[] | null => {
   if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) return null;
@@ -35,6 +42,12 @@ router.get('/public', async (req: Request, res: Response) => {
       supportPhone: settings?.supportPhone ?? '',
       supportHours: settings?.supportHours ?? '',
       ticketInstructions: settings?.ticketInstructions || DEFAULT_COMMUNICATION_SETTINGS.ticketInstructions,
+      paymentPendingMessage: settings?.paymentPendingMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentPendingMessage,
+      paymentProcessingMessage: settings?.paymentProcessingMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentProcessingMessage,
+      paymentConfirmedMessage: settings?.paymentConfirmedMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentConfirmedMessage,
+      paymentFailedMessage: settings?.paymentFailedMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentFailedMessage,
+      paymentExpiredMessage: settings?.paymentExpiredMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentExpiredMessage,
+      cashPaymentMessage: settings?.cashPaymentMessage || DEFAULT_COMMUNICATION_SETTINGS.cashPaymentMessage,
       operatorPickupNotes: operator?.pickupNotes ?? '',
     });
   } catch (error) {
@@ -95,6 +108,12 @@ router.put('/admin', authenticateToken, requirePermission('settings.manage'), [
   body('telegramPaymentsEnabled').isBoolean(),
   body('supportEmail').isString().isLength({ min: 3, max: 320 }),
   body('ticketInstructions').isString().isLength({ min: 1, max: 5000 }),
+  body('paymentPendingMessage').optional().isString().isLength({ min: 1, max: 2000 }),
+  body('paymentProcessingMessage').optional().isString().isLength({ min: 1, max: 2000 }),
+  body('paymentConfirmedMessage').optional().isString().isLength({ min: 1, max: 2000 }),
+  body('paymentFailedMessage').optional().isString().isLength({ min: 1, max: 2000 }),
+  body('paymentExpiredMessage').optional().isString().isLength({ min: 1, max: 2000 }),
+  body('cashPaymentMessage').optional().isString().isLength({ min: 1, max: 2000 }),
   body('operators').isArray(),
 ], async (req: Request, res: Response) => {
   const errors = validationResult(req);
@@ -146,6 +165,15 @@ router.put('/admin', authenticateToken, requirePermission('settings.manage'), [
     });
 
     await prisma.$transaction(async (transaction) => {
+      const currentSettings = await transaction.customerCommunicationSettings.findUnique({
+        where: { id: 'global' },
+      });
+      const messageSetting = (key: PaymentMessageSettingKey): string => {
+        const submitted = req.body[key];
+        if (typeof submitted === 'string') return submitted.trim();
+        return currentSettings?.[key] || DEFAULT_COMMUNICATION_SETTINGS[key];
+      };
+
       await transaction.customerCommunicationSettings.upsert({
         where: { id: 'global' },
         create: {
@@ -160,6 +188,12 @@ router.put('/admin', authenticateToken, requirePermission('settings.manage'), [
           supportPhone: supportPhone || null,
           supportHours: supportHours || null,
           ticketInstructions,
+          paymentPendingMessage: messageSetting('paymentPendingMessage'),
+          paymentProcessingMessage: messageSetting('paymentProcessingMessage'),
+          paymentConfirmedMessage: messageSetting('paymentConfirmedMessage'),
+          paymentFailedMessage: messageSetting('paymentFailedMessage'),
+          paymentExpiredMessage: messageSetting('paymentExpiredMessage'),
+          cashPaymentMessage: messageSetting('cashPaymentMessage'),
           updatedById: userId,
         },
         update: {
@@ -173,6 +207,12 @@ router.put('/admin', authenticateToken, requirePermission('settings.manage'), [
           supportPhone: supportPhone || null,
           supportHours: supportHours || null,
           ticketInstructions,
+          paymentPendingMessage: messageSetting('paymentPendingMessage'),
+          paymentProcessingMessage: messageSetting('paymentProcessingMessage'),
+          paymentConfirmedMessage: messageSetting('paymentConfirmedMessage'),
+          paymentFailedMessage: messageSetting('paymentFailedMessage'),
+          paymentExpiredMessage: messageSetting('paymentExpiredMessage'),
+          cashPaymentMessage: messageSetting('cashPaymentMessage'),
           updatedById: userId,
         },
       });

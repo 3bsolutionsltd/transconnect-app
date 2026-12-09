@@ -13,6 +13,9 @@ import dotenv from 'dotenv';
 import { DatabaseService } from './services/database.service';
 import { BackupService } from './services/backup.service';
 import { MonitoringService } from './services/monitoring.service';
+import { expireUnpaidBookingHolds } from './services/booking-hold-expiry.service';
+import { reconcileDuePesapalPayments } from './services/payment-reconciliation.service';
+import { sendAbandonedCheckoutReminders } from './services/abandoned-checkout-reminder.service';
 
 // Import routes
 import authRoutes from './routes/auth';
@@ -34,6 +37,8 @@ import databaseAdminRoutes from './routes/admin/database';
 import systemFixesRoutes from './routes/admin/system-fixes';
 import systemHealthRoutes from './routes/admin/system-health';
 import paymentFeeRoutes from './routes/admin/payment-fees';
+import bookingHoldPolicyRoutes from './routes/admin/booking-hold-policy';
+import paymentReconciliationRoutes from './routes/admin/payment-reconciliation';
 import bookingOtherChargeRoutes from './routes/admin/booking-other-charges';
 import customerCommunicationsRoutes from './routes/customer-communications';
 import adminSeedRoutes from './routes/admin-seed';
@@ -178,6 +183,8 @@ app.use('/api/admin/database', databaseAdminRoutes);
 app.use('/api/admin/system-fixes', systemFixesRoutes);
 app.use('/api/admin/system-health', systemHealthRoutes);
 app.use('/api/admin/payment-fees', paymentFeeRoutes);
+app.use('/api/admin/booking-hold-policy', bookingHoldPolicyRoutes);
+app.use('/api/admin/payment-reconciliations', paymentReconciliationRoutes);
 app.use('/api/admin/booking-other-charges', bookingOtherChargeRoutes);
 app.use('/api/customer-communications', customerCommunicationsRoutes);
 app.use('/api/admin', adminSeedRoutes);
@@ -308,6 +315,63 @@ function startAgentCleanupScheduler() {
   });
 }
 
+function startBookingHoldExpiryScheduler() {
+  const expireHolds = async () => {
+    try {
+      const expiredBookings = await expireUnpaidBookingHolds();
+      if (expiredBookings > 0) {
+        console.log(`⏱️ Expired ${expiredBookings} unpaid booking seat holds`);
+      }
+    } catch (error) {
+      console.error('Booking hold expiry scheduler error:', error);
+    }
+  };
+
+  void expireHolds();
+  const expiryInterval = setInterval(() => void expireHolds(), 60 * 1000);
+  process.once('SIGTERM', () => clearInterval(expiryInterval));
+  process.once('SIGINT', () => clearInterval(expiryInterval));
+  console.log('⏱️ Booking hold expiry scheduler started (runs every minute)');
+}
+
+function startPesapalReconciliationScheduler() {
+  const reconcile = async () => {
+    try {
+      const processed = await reconcileDuePesapalPayments();
+      if (processed > 0) {
+        console.log(`[PesaPal reconciliation] Processed ${processed} due payment checks`);
+      }
+    } catch (error) {
+      console.error('[PesaPal reconciliation] Scheduler error:', error);
+    }
+  };
+
+  void reconcile();
+  const reconciliationInterval = setInterval(() => void reconcile(), 60 * 1000);
+  process.once('SIGTERM', () => clearInterval(reconciliationInterval));
+  process.once('SIGINT', () => clearInterval(reconciliationInterval));
+  console.log('[PesaPal reconciliation] Scheduler started (runs every minute)');
+}
+
+function startAbandonedCheckoutReminderScheduler() {
+  const remind = async () => {
+    try {
+      const sent = await sendAbandonedCheckoutReminders();
+      if (sent > 0) {
+        console.log(`[Booking reminders] Sent ${sent} abandoned checkout reminders`);
+      }
+    } catch (error) {
+      console.error('[Booking reminders] Scheduler error:', error);
+    }
+  };
+
+  void remind();
+  const reminderInterval = setInterval(() => void remind(), 5 * 60 * 1000);
+  process.once('SIGTERM', () => clearInterval(reminderInterval));
+  process.once('SIGINT', () => clearInterval(reminderInterval));
+  console.log('[Booking reminders] Scheduler started (runs every 5 minutes)');
+}
+
 // Deploy database migrations on startup in production
 async function deployMigrations() {
   if (process.env.NODE_ENV === 'production') {
@@ -344,6 +408,9 @@ deployMigrations().then(() => {
     
     // Start agent cleanup scheduler
     startAgentCleanupScheduler();
+    startBookingHoldExpiryScheduler();
+    startPesapalReconciliationScheduler();
+    startAbandonedCheckoutReminderScheduler();
 
     // Run segment back-fill in the background after the server is already listening
     // (previously this blocked startup via the npm start chain)

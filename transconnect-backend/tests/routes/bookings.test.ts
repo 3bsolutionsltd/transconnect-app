@@ -29,6 +29,12 @@ jest.mock('../../src/lib/prisma', () => ({
       create: jest.fn(),
       update: jest.fn(),
     },
+    paymentBookingOrder: {
+      findMany: jest.fn(),
+    },
+    bookingHoldPolicy: {
+      findUnique: jest.fn(),
+    },
     bookingLedgerEntry: {
       create: jest.fn(),
     },
@@ -106,7 +112,7 @@ const createTestBooking = () => ({
   userId: 'test-user-id',
   routeId: 'test-route-id',
   seatNumber: '5',
-  travelDate: new Date('2025-11-10'),
+  travelDate: new Date('2027-11-10'),
   status: 'PENDING',
   totalAmount: 5000,
   qrCode: 'test-qr-code',
@@ -131,6 +137,7 @@ describe('Booking Routes', () => {
     jest.clearAllMocks();
     // Auth middleware always calls user.findUnique — set a valid default so routes are reachable
     mockPrisma.user.findUnique.mockResolvedValue(createTestUser());
+    mockPrisma.bookingHoldPolicy.findUnique.mockResolvedValue(null);
   });
 
   describe('GET /bookings/my-bookings', () => {
@@ -192,7 +199,7 @@ describe('Booking Routes', () => {
     const validBookingData = {
       routeId: 'test-route-id',
       seatNumbers: ['5'],
-      travelDate: '2025-11-10T00:00:00.000Z',
+      travelDate: '2027-11-10T00:00:00.000Z',
       passengers: [{ firstName: 'Test', lastName: 'User', phone: '+256700000000' }]
     };
 
@@ -286,6 +293,7 @@ describe('Booking Routes', () => {
         payment: { id: 'cash-payment-id', method: 'CASH', reference: 'CASH-123' },
         route: { operatorId: 'test-operator-id' },
       });
+      mockPrisma.paymentBookingOrder.findMany.mockResolvedValue([]);
       mockPrisma.$transaction.mockResolvedValue([]);
 
       const response = await request(app)
@@ -433,7 +441,7 @@ describe('Booking Routes', () => {
 
       const response = await request(app)
         .get('/bookings/route/test-route-id/seats')
-        .query({ travelDate: '2025-11-10T00:00:00.000Z' });
+        .query({ travelDate: '2027-11-10T00:00:00.000Z' });
 
       expect(response.status).toBe(200);
       expect(response.body).toHaveProperty('totalSeats', 14);

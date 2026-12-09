@@ -22,6 +22,7 @@ export const PERMISSION_SLUGS = [
   'roles.write',
   'settings.manage',
   'payments.create_request',
+  'payments.reconcile',
 ] as const;
 
 export type PermissionSlug = (typeof PERMISSION_SLUGS)[number];

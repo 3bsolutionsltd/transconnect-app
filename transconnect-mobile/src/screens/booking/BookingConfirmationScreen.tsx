@@ -14,9 +14,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { format } from 'date-fns';
 import QRCode from 'react-native-qrcode-svg';
 import { notificationService } from '../../services/notificationService';
+import { customerCommunicationsApi, paymentsApi } from '../../services/api';
+import type { CustomerCommunicationInfo } from '../../services/customerCommunications';
 
 export default function BookingConfirmationScreen({ route, navigation }: any) {
-  const { booking, bookings: responseBookings, bookingOrder, route: routeData, searchParams, paymentRef, isCashPayment, isPaymentPending, feeQuote, paymentAmount } = route.params;
+  const { booking, bookings: responseBookings, bookingOrder, route: routeData, searchParams, paymentRef, paymentId, isCashPayment, isPaymentPending, feeQuote, paymentAmount } = route.params;
+  const [bookingHoldExpiresAt, setBookingHoldExpiresAt] = useState<string | null>(route.params.holdExpiresAt || null);
   const ticketBookings = responseBookings?.length ? responseBookings : [booking];
   const hasGroupedOrder = Boolean(bookingOrder && ticketBookings.length > 1);
   const legGroups = ['OUTBOUND', 'RETURN']
@@ -25,8 +28,14 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
       bookings: ticketBookings.filter((ticket: any) => ticket.legType === legType),
     }))
     .filter((leg) => leg.bookings.length > 0);
-  const isPendingPayment = isCashPayment || isPaymentPending;
+  const [isPendingPayment, setIsPendingPayment] = useState(Boolean(isCashPayment || isPaymentPending));
+  const [checkingPayment, setCheckingPayment] = useState(false);
+  const [lastCheckedAt, setLastCheckedAt] = useState<Date | null>(null);
+  const [paymentFailed, setPaymentFailed] = useState(false);
+  const [bookingHoldExpired, setBookingHoldExpired] = useState(false);
   const [qrData, setQrData] = useState('');
+  const [communicationInfo, setCommunicationInfo] = useState<CustomerCommunicationInfo | null>(null);
+  const [communicationError, setCommunicationError] = useState('');
 
   useEffect(() => {
     // Generate QR code data
@@ -42,6 +51,20 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
     // Schedule trip reminder notifications
     scheduleNotifications();
   }, [booking, isPendingPayment]);
+
+  useEffect(() => {
+    let active = true;
+    const operatorId = booking?.route?.operatorId || booking?.route?.operator?.id || booking?.operatorId;
+    customerCommunicationsApi.getPublic(operatorId)
+      .then((response) => {
+        if (active) setCommunicationInfo(response.data);
+      })
+      .catch((error: unknown) => {
+        console.error('Unable to load payment guidance:', error);
+        if (active) setCommunicationError('Payment guidance is unavailable. Check your booking status in My Bookings before travelling.');
+      });
+    return () => { active = false; };
+  }, [booking]);
 
   const scheduleNotifications = async () => {
     if (isPendingPayment) return;
@@ -103,6 +126,57 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
     });
   };
 
+  const handleCheckPaymentStatus = async () => {
+    if (!paymentId) {
+      Alert.alert('Status unavailable', 'Return to My Bookings to refresh this booking.');
+      return;
+    }
+
+    setCheckingPayment(true);
+    try {
+      const response = await paymentsApi.getPaymentStatus(paymentId);
+      setLastCheckedAt(new Date());
+      setBookingHoldExpiresAt(response.data.holdExpiresAt || null);
+      if (response.data.reservationStatus === 'EXPIRED') {
+        setBookingHoldExpired(true);
+        setPaymentFailed(false);
+        Alert.alert(
+          'Seat hold expired',
+          communicationInfo?.paymentExpiredMessage || 'This seat is no longer reserved. If the provider accepted payment, contact support for a payment review before booking again.'
+        );
+        return;
+      }
+      setBookingHoldExpired(false);
+      if (response.data.status === 'COMPLETED') {
+        setPaymentFailed(false);
+        setIsPendingPayment(false);
+        Alert.alert('Payment confirmed', communicationInfo?.paymentConfirmedMessage || 'Your booking is confirmed.', [
+          { text: 'View My Bookings', onPress: () => navigation.navigate('Bookings') },
+        ]);
+      } else if (response.data.status === 'FAILED' || response.data.status === 'REFUNDED') {
+        setPaymentFailed(true);
+        Alert.alert(
+          'Payment not completed',
+          communicationInfo?.paymentFailedMessage || 'This booking is not confirmed. Return to My Bookings to retry payment for the full booking order.'
+        );
+      } else {
+        Alert.alert(
+          isCashPayment ? 'Awaiting cash payment' : 'Payment still processing',
+          isCashPayment
+            ? communicationInfo?.cashPaymentMessage || 'The booking is not confirmed yet. Check again after the operator records your cash payment.'
+            : communicationInfo?.paymentProcessingMessage || 'The booking is not confirmed yet. Check again after the provider updates the transaction.'
+        );
+      }
+    } catch (error: any) {
+      Alert.alert(
+        'Unable to check payment',
+        error.response?.data?.error || 'Please try again or refresh the booking from My Bookings.'
+      );
+    } finally {
+      setCheckingPayment(false);
+    }
+  };
+
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.scrollContainer}>
@@ -117,11 +191,17 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
           <Text style={styles.successSubtitle}>
             {isPendingPayment
               ? isCashPayment
-                ? 'Payment is pending. Your booking will be confirmed after the operator records your cash payment.'
-                : 'Payment is pending. Complete payment to confirm your booking.'
-              : 'Your payment has been processed successfully'}
+                ? communicationInfo?.cashPaymentMessage || 'Payment is pending. Your booking will be confirmed after the operator records your cash payment.'
+                : communicationInfo?.paymentPendingMessage || 'Payment is pending. Complete payment to confirm your booking.'
+              : communicationInfo?.paymentConfirmedMessage || 'Your payment has been processed successfully'}
           </Text>
         </View>
+        {communicationError ? (
+          <View style={styles.cashNotice}>
+            <Ionicons name="information-circle" size={20} color="#F59E0B" />
+            <Text style={styles.cashNoticeText}>{communicationError}</Text>
+          </View>
+        ) : null}
 
         {hasGroupedOrder ? (
           <View>
@@ -175,20 +255,24 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
                           {ticket.serviceClassName} · UGX {Number(ticket.totalAmount || 0).toLocaleString()}
                         </Text>
                       )}
-                      <View style={styles.qrContainer}>
-                        <QRCode
-                          value={JSON.stringify({
-                            bookingId: ticket.id,
-                            seatNumber: ticket.seatNumber,
-                            route: `${origin} → ${destination}`,
-                            date: ticket.travelDate,
-                            reference: paymentRef,
-                          })}
-                          size={160}
-                          backgroundColor="white"
-                          color="black"
-                        />
-                      </View>
+                      {isPendingPayment ? (
+                        <Text style={styles.qrSubtitle}>Ticket QR becomes available after the full order is confirmed.</Text>
+                      ) : (
+                        <View style={styles.qrContainer}>
+                          <QRCode
+                            value={JSON.stringify({
+                              bookingId: ticket.id,
+                              seatNumber: ticket.seatNumber,
+                              route: `${origin} → ${destination}`,
+                              date: ticket.travelDate,
+                              reference: paymentRef,
+                            })}
+                            size={160}
+                            backgroundColor="white"
+                            color="black"
+                          />
+                        </View>
+                      )}
                       <Text style={styles.reference}>Ref: {ticket.id.slice(0, 8)}</Text>
                     </View>
                   ))}
@@ -199,31 +283,35 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
         ) : (
           <>
             {/* QR Code Card */}
-            <View style={styles.qrCard}>
-              <Text style={styles.qrTitle}>
-                {isPendingPayment ? 'Reservation QR Code' : 'Your Ticket QR Code'}
-              </Text>
-              <Text style={styles.qrSubtitle}>
-                {isPendingPayment ? 'Not valid for boarding until payment is confirmed' : 'Show this when boarding'}
-              </Text>
-
-              <View style={styles.qrContainer}>
-                {qrData ? (
-                  <QRCode
-                    value={qrData}
-                    size={200}
-                    backgroundColor="white"
-                    color="black"
-                  />
-                ) : (
-                  <View style={styles.qrPlaceholder}>
-                    <Ionicons name="qr-code-outline" size={80} color="#D1D5DB" />
-                  </View>
-                )}
+            {isPendingPayment ? (
+              <View style={styles.qrCard}>
+                <Text style={styles.qrTitle}>Ticket not confirmed</Text>
+                <Text style={styles.qrSubtitle}>A boarding QR code is available after successful payment confirmation.</Text>
+                <Text style={styles.reference}>Booking ref: {booking?.id?.slice(0, 8) || paymentRef}</Text>
               </View>
+            ) : (
+              <View style={styles.qrCard}>
+                <Text style={styles.qrTitle}>Your Ticket QR Code</Text>
+                <Text style={styles.qrSubtitle}>Show this when boarding</Text>
 
-              <Text style={styles.reference}>Ref: {paymentRef}</Text>
-            </View>
+                <View style={styles.qrContainer}>
+                  {qrData ? (
+                    <QRCode
+                      value={qrData}
+                      size={200}
+                      backgroundColor="white"
+                      color="black"
+                    />
+                  ) : (
+                    <View style={styles.qrPlaceholder}>
+                      <Ionicons name="qr-code-outline" size={80} color="#D1D5DB" />
+                    </View>
+                  )}
+                </View>
+
+                <Text style={styles.reference}>Ref: {paymentRef}</Text>
+              </View>
+            )}
 
             {/* Booking Details Card */}
             <View style={styles.detailsCard}>
@@ -336,9 +424,16 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
             <View style={styles.cashNotice}>
               <Ionicons name="information-circle" size={20} color="#F59E0B" />
               <Text style={styles.cashNoticeText}>
-                {isCashPayment
-                  ? 'Please pay at the operator office or agent location. Your booking will be confirmed after the operator records your payment.'
-                  : 'Complete payment to confirm your booking. Your ticket will be available after payment.'}
+                {bookingHoldExpired
+                  ? communicationInfo?.paymentExpiredMessage || 'This seat hold has expired and the seat is no longer reserved.'
+                  : paymentFailed
+                  ? communicationInfo?.paymentFailedMessage || 'Payment was not confirmed. Your booking is not confirmed.'
+                  : isCashPayment
+                  ? communicationInfo?.cashPaymentMessage || 'Awaiting cash payment. This is not a confirmed ticket; the booking is confirmed after the operator records your payment.'
+                  : communicationInfo?.paymentProcessingMessage || 'Payment is being checked. This is not a confirmed ticket until TransConnect receives successful payment confirmation.'}
+                {bookingHoldExpiresAt
+                  ? ` Seat hold deadline: ${format(new Date(bookingHoldExpiresAt), 'MMM d, yyyy h:mm a')}.`
+                  : ''}
               </Text>
             </View>
           )}
@@ -359,6 +454,41 @@ export default function BookingConfirmationScreen({ route, navigation }: any) {
 
         {/* Action Buttons */}
         <View style={styles.actions}>
+          {isPendingPayment && !bookingHoldExpired && (
+            <>
+              <TouchableOpacity
+                style={styles.primaryButton}
+                onPress={handleCheckPaymentStatus}
+                disabled={checkingPayment}
+              >
+                <Ionicons name="refresh-outline" size={20} color="#FFFFFF" />
+                <Text style={styles.primaryButtonText}>
+                  {checkingPayment ? 'Checking status…' : 'Check payment status'}
+                </Text>
+              </TouchableOpacity>
+              {lastCheckedAt && (
+                <Text style={styles.lastCheckedText}>
+                  Last checked {format(lastCheckedAt, 'h:mm a')}
+                </Text>
+              )}
+              {paymentFailed && (
+                <TouchableOpacity
+                  style={styles.secondaryButton}
+                  onPress={() => navigation.navigate('Bookings')}
+                >
+                  <Text style={styles.secondaryButtonText}>Retry full order in My Bookings</Text>
+                </TouchableOpacity>
+              )}
+            </>
+          )}
+          {bookingHoldExpired && (
+            <TouchableOpacity
+              style={styles.secondaryButton}
+              onPress={() => navigation.navigate('Bookings')}
+            >
+              <Text style={styles.secondaryButtonText}>Return to My Bookings</Text>
+            </TouchableOpacity>
+          )}
           {!isPendingPayment && (
             <>
               <TouchableOpacity style={styles.primaryButton} onPress={handleViewTicket}>
@@ -587,6 +717,12 @@ const styles = StyleSheet.create({
     color: '#3B82F6',
     fontSize: 16,
     fontWeight: '600',
+  },
+  lastCheckedText: {
+    color: '#6B7280',
+    fontSize: 12,
+    textAlign: 'center',
+    marginBottom: 8,
   },
   outlineButton: {
     borderWidth: 2,

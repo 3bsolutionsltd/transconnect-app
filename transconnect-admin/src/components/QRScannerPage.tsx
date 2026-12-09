@@ -489,6 +489,14 @@ export default function QRScannerPage() {
                     <div className="text-sm text-gray-600">Operator</div>
                     <div className="font-semibold">{result.bookingDetails.operator}</div>
                   </div>
+                  <div>
+                    <div className="text-sm text-gray-600">Payment</div>
+                    <div className="font-semibold">PAID · CONFIRMED</div>
+                  </div>
+                  <div>
+                    <div className="text-sm text-gray-600">Booking reference</div>
+                    <div className="font-semibold break-all">{result.bookingDetails.bookingReference}</div>
+                  </div>
                 </div>
               )}
 
@@ -570,7 +578,7 @@ export default function QRScannerPage() {
             </div>
             <div className="mt-4 p-3 bg-blue-50 rounded border border-blue-200">
               <p className="text-blue-800 text-xs">
-                <strong>Note:</strong> Only scan QR codes from completed bookings. Route selection QRs are not valid tickets.
+                <strong>Note:</strong> Boarding is allowed only after the server verifies a confirmed booking and completed payment. Pending, unpaid, cancelled, and expired bookings are rejected.
               </p>
             </div>
           </div>

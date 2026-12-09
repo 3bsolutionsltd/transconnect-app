@@ -10,6 +10,7 @@ const createRoute = (id: string, origin: string, destination: string): {
   destination: string;
   price: number;
   active: boolean;
+  departureTime: string;
   bus: { capacity: number };
   stops: unknown[];
   bookings: { seatNumber: string }[];
@@ -20,6 +21,7 @@ const createRoute = (id: string, origin: string, destination: string): {
   destination,
   price: 5000,
   active: true,
+  departureTime: '08:00',
   bus: { capacity: 4 },
   stops: [],
   bookings: [],
@@ -29,7 +31,7 @@ const createRoute = (id: string, origin: string, destination: string): {
 const outbound: BookingLegInput = {
   routeId: 'outbound-route',
   seatNumbers: ['1'],
-  travelDate: '2026-12-01T00:00:00.000Z',
+  travelDate: '2027-12-01T00:00:00.000Z',
   passengers: [{ firstName: 'Ada', lastName: 'Passenger' }],
   boardingStop: 'Kampala',
   alightingStop: 'Entebbe',
@@ -38,7 +40,7 @@ const outbound: BookingLegInput = {
 const returnLeg: BookingLegInput = {
   routeId: 'return-route',
   seatNumbers: ['2'],
-  travelDate: '2026-12-02T00:00:00.000Z',
+  travelDate: '2027-12-02T00:00:00.000Z',
   passengers: [{ firstName: 'Ada', lastName: 'Passenger' }],
   boardingStop: 'Entebbe',
   alightingStop: 'Kampala',
@@ -51,6 +53,9 @@ function createTransactionMock(routes = [
   let bookingNumber = 0;
   const createdBookings = new Map<string, any>();
   const tx = {
+    bookingHoldPolicy: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     route: {
       findUnique: jest.fn(({ where }: any) => Promise.resolve(routes.find((item) => item.id === where.id) || null)),
     },
@@ -81,7 +86,7 @@ describe('createReturnBookingOrder', () => {
     const result = await createReturnBookingOrder(tx as any, 'user-1', outbound, returnLeg);
 
     expect(tx.bookingOrder.create).toHaveBeenCalledWith({
-      data: { userId: 'user-1', type: 'RETURN', totalAmount: 10000 },
+      data: expect.objectContaining({ userId: 'user-1', type: 'RETURN', totalAmount: 10000 }),
     });
     expect(result.bookings).toHaveLength(2);
     expect(tx.booking.create).toHaveBeenNthCalledWith(1, expect.objectContaining({

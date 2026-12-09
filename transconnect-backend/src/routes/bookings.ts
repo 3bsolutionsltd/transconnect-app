@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { BookingFollowUpStatus, PaymentReconciliationStatus, Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { capSegmentFare } from '../utils/routePricing';
 import { authenticateToken, canAccessAllOperationsBookings, getScopedOperatorIdsForUser } from '../middleware/auth';
@@ -7,6 +8,11 @@ import QRCode from 'qrcode';
 import { NotificationService } from '../services/notification.service';
 import { calculateClassFare } from '../services/routeServiceClass.service';
 import { BookingLegInput, createReturnBookingOrder } from '../services/booking-order.service';
+import {
+  calculateOnlineHoldDeadline,
+  getBookingHoldTiers,
+  getScheduledDeparture,
+} from '../services/booking-hold-policy.service';
 
 const router = Router();
 const notificationService = NotificationService.getInstance();
@@ -68,6 +74,7 @@ router.get('/admin/all', authenticateToken, async (req: Request, res: Response) 
       operatorId,
       paymentStatus,
       paymentMethod,
+      queue,
       dateFrom,
       dateTo,
       search,        // passenger name / booking ID
@@ -103,13 +110,67 @@ router.get('/admin/all', authenticateToken, async (req: Request, res: Response) 
         },
       };
     }
+    const now = new Date();
+    const queueName = typeof queue === 'string' ? queue : '';
+    if (queueName === 'pending-payment') {
+      where.status = 'PENDING';
+      where.AND = [
+        ...(where.AND || []),
+        { OR: [
+          { payment: { is: null } },
+          { payment: { is: { status: { in: ['PENDING', 'FAILED'] } } } },
+        ] },
+      ];
+    } else if (queueName === 'overdue') {
+      where.status = 'PENDING';
+      where.holdExpiresAt = { lt: now };
+    } else if (queueName === 'travel-approaching') {
+      where.status = 'PENDING';
+      where.travelDate = { gte: now, lte: new Date(now.getTime() + 24 * 60 * 60 * 1000) };
+    } else if (queueName === 'abandoned-checkout') {
+      where.status = 'PENDING';
+      where.createdAt = { lt: new Date(now.getTime() - 30 * 60 * 1000) };
+      where.AND = [
+        ...(where.AND || []),
+        {
+          OR: [
+            { payment: { is: null } },
+            { payment: { is: { status: 'FAILED' } } },
+          ],
+        },
+      ];
+    } else if (queueName === 'reconciliation-required') {
+      where.payment = {
+        is: {
+          reconciliation: {
+            is: { status: { in: [
+              PaymentReconciliationStatus.MANUAL_REVIEW,
+              PaymentReconciliationStatus.AWAITING_APPROVAL,
+              PaymentReconciliationStatus.UNRESOLVED,
+            ] } },
+          },
+        },
+      };
+    } else if (queueName === 'follow-up-overdue') {
+      where.followUp = {
+        is: {
+          status: { in: ['OPEN', 'IN_PROGRESS'] },
+          dueAt: { lt: now },
+        },
+      };
+    } else if (queueName) {
+      return res.status(400).json({ error: 'Invalid booking queue' });
+    }
     if (search) {
       // Search by booking ID prefix or passenger details via join
-      where.OR = [
+      where.AND = [
+        ...(where.AND || []),
+        { OR: [
         { id: { startsWith: search as string } },
         { user: { firstName: { contains: search as string, mode: 'insensitive' } } },
         { user: { lastName:  { contains: search as string, mode: 'insensitive' } } },
         { user: { phone:     { contains: search as string } } },
+        ] },
       ];
     }
 
@@ -135,6 +196,11 @@ router.get('/admin/all', authenticateToken, async (req: Request, res: Response) 
             include: {
               agent: { select: { id: true, name: true, phone: true, status: true } },
               assignedBy: { select: { id: true, firstName: true, lastName: true, role: true } },
+            },
+          },
+          followUp: {
+            include: {
+              ownerUser: { select: { id: true, firstName: true, lastName: true, role: true } },
             },
           },
         },
@@ -175,6 +241,99 @@ router.get('/admin/all', authenticateToken, async (req: Request, res: Response) 
   } catch (error) {
     console.error('Error fetching admin bookings:', error);
     res.status(500).json({ error: 'Failed to fetch bookings' });
+  }
+});
+
+// ── ADMIN: actionable operations summary ────────────────────────────────────
+router.get('/admin/operations-summary', authenticateToken, async (req: Request, res: Response) => {
+  try {
+    const requestUser = (req as any).user;
+    const access = await getOperationsAccess(requestUser);
+    if (!access.allowed) {
+      return res.status(403).json({ error: 'Operations access required for reporting' });
+    }
+
+    const now = new Date();
+    const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const routeScope = access.scopedOperatorIds
+      ? { route: { operatorId: { in: access.scopedOperatorIds } } }
+      : {};
+    const pending = { ...routeScope, status: 'PENDING' as const };
+    const reconciliationWhere: Prisma.BookingWhereInput = {
+      ...routeScope,
+      payment: {
+        is: {
+          reconciliation: {
+            is: { status: { in: ['MANUAL_REVIEW', 'AWAITING_APPROVAL', 'UNRESOLVED'] } },
+          },
+        },
+      },
+    };
+
+    const [
+      pendingPayments,
+      overdueHolds,
+      travelApproaching,
+      abandonedCheckouts,
+      overdueFollowUps,
+      reconciliationRequired,
+      remindersSent,
+      expiredBookings,
+    ] = await Promise.all([
+      prisma.booking.count({
+        where: {
+          ...pending,
+          OR: [
+            { payment: { is: null } },
+            { payment: { is: { status: { in: ['PENDING', 'FAILED'] } } } },
+          ],
+        },
+      }),
+      prisma.booking.count({ where: { ...pending, holdExpiresAt: { lt: now } } }),
+      prisma.booking.count({ where: { ...pending, travelDate: { gte: now, lte: tomorrow } } }),
+      prisma.booking.count({
+        where: {
+          ...pending,
+          createdAt: { lt: new Date(now.getTime() - 30 * 60 * 1000) },
+          OR: [
+            { payment: { is: null } },
+            { payment: { is: { status: 'FAILED' } } },
+          ],
+        },
+      }),
+      prisma.booking.count({
+        where: {
+          ...routeScope,
+          followUp: { is: { status: { in: ['OPEN', 'IN_PROGRESS'] }, dueAt: { lt: now } } },
+        },
+      }),
+      prisma.booking.count({ where: reconciliationWhere }),
+      prisma.abandonedCheckoutReminder.count({
+        where: { sentAt: { not: null }, booking: routeScope },
+      }),
+      prisma.bookingLedgerEntry.count({
+        where: {
+          action: 'HOLD_EXPIRED',
+          booking: routeScope,
+        },
+      }),
+    ]);
+
+    return res.json({
+      generatedAt: now.toISOString(),
+      queues: {
+        pendingPayments,
+        overdueHolds,
+        travelApproaching,
+        abandonedCheckouts,
+        overdueFollowUps,
+        reconciliationRequired,
+      },
+      outcomes: { remindersSent, expiredBookings },
+    });
+  } catch (error: any) {
+    console.error('Error fetching operations summary:', error);
+    return res.status(500).json({ error: error.message || 'Failed to fetch operations summary' });
   }
 });
 
@@ -469,6 +628,15 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
       },
     });
     if (!booking) return res.status(404).json({ error: 'Booking not found' });
+    const now = new Date();
+    if (
+      booking.status !== 'PENDING' ||
+      (booking.holdExpiresAt && booking.holdExpiresAt <= now) ||
+      booking.bookingOrder?.reservationStatus === 'EXPIRED' ||
+      (booking.bookingOrder?.holdExpiresAt && booking.bookingOrder.holdExpiresAt <= now)
+    ) {
+      return res.status(400).json({ error: 'Only active pending bookings can be confirmed as cash' });
+    }
 
     if (access.scopedOperatorIds && !access.scopedOperatorIds.includes(booking.route.operatorId)) {
       return res.status(403).json({ error: 'Booking is outside your operator scope' });
@@ -495,8 +663,10 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
           include: { route: { select: { operatorId: true } } },
         })
       : [booking];
-    if (confirmationBookings.some((item) => item.status !== 'PENDING')) {
-      return res.status(400).json({ error: 'Only pending bookings can be confirmed as cash' });
+    if (confirmationBookings.some((item) =>
+      item.status !== 'PENDING' || (item.holdExpiresAt && item.holdExpiresAt <= now)
+    )) {
+      return res.status(400).json({ error: 'Only active pending bookings can be confirmed as cash' });
     }
     const scopedOperatorIds = access.scopedOperatorIds;
     if (scopedOperatorIds && confirmationBookings.some((item) => !scopedOperatorIds.includes(item.route.operatorId))) {
@@ -515,16 +685,40 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
 
     await prisma.$transaction(async (tx) => {
       if (confirmationOrderIds.length > 0) {
-        await tx.bookingOrder.updateMany({
-          where: { id: { in: confirmationOrderIds } },
+        const orderUpdate = await tx.bookingOrder.updateMany({
+          where: {
+            id: { in: confirmationOrderIds },
+            reservationStatus: 'ACTIVE',
+            OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: now } }],
+          },
           data: { paymentStatus: 'COMPLETED' },
         });
-        await tx.booking.updateMany({
-          where: { bookingOrderId: { in: confirmationOrderIds }, status: 'PENDING' },
+        if (orderUpdate.count !== confirmationOrderIds.length) {
+          throw new Error('Booking order hold expired before cash confirmation');
+        }
+        const bookingUpdate = await tx.booking.updateMany({
+          where: {
+            bookingOrderId: { in: confirmationOrderIds },
+            status: 'PENDING',
+            OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: now } }],
+          },
           data: { status: 'CONFIRMED' },
         });
+        if (bookingUpdate.count !== confirmationBookings.length) {
+          throw new Error('Booking hold expired before cash confirmation');
+        }
       } else {
-        await tx.booking.update({ where: { id: bookingId }, data: { status: 'CONFIRMED' } });
+        const bookingUpdate = await tx.booking.updateMany({
+          where: {
+            id: bookingId,
+            status: 'PENDING',
+            OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: now } }],
+          },
+          data: { status: 'CONFIRMED' },
+        });
+        if (bookingUpdate.count !== 1) {
+          throw new Error('Booking hold expired before cash confirmation');
+        }
       }
 
       if (payment) {
@@ -577,6 +771,9 @@ router.post('/admin/confirm-payment/:bookingId', authenticateToken, async (req: 
     res.json({ success: true, message: 'Booking confirmed and payment marked complete' });
   } catch (error) {
     console.error('Error confirming booking:', error);
+    if (error instanceof Error && error.message.includes('hold expired')) {
+      return res.status(409).json({ error: error.message });
+    }
     res.status(500).json({ error: 'Failed to confirm booking' });
   }
 });
@@ -759,6 +956,192 @@ router.post('/:bookingId/ledger', authenticateToken, async (req: Request, res: R
   } catch (error: any) {
     console.error('Error adding booking ledger entry:', error);
     res.status(500).json({ error: error.message || 'Failed to add booking ledger entry' });
+  }
+});
+
+// Operations: update follow-ups for a bounded set of bookings atomically
+router.put('/admin/follow-ups/bulk', authenticateToken, async (req: Request, res: Response) => {
+  try {
+    const requestUser = (req as any).user;
+    const { bookingIds, ownerUserId, status = 'OPEN', nextAction, dueAt, outcome } = req.body;
+    if (!Array.isArray(bookingIds) || bookingIds.length === 0 || bookingIds.length > 100) {
+      return res.status(400).json({ error: 'bookingIds must contain between 1 and 100 bookings' });
+    }
+    const ids = Array.from(new Set(bookingIds.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)));
+    if (ids.length !== bookingIds.length) {
+      return res.status(400).json({ error: 'bookingIds must contain only unique non-empty strings' });
+    }
+    if (!nextAction || typeof nextAction !== 'string' || nextAction.trim().length < 3) {
+      return res.status(400).json({ error: 'nextAction must contain at least 3 characters' });
+    }
+    if (!Object.values(BookingFollowUpStatus).includes(status)) {
+      return res.status(400).json({ error: 'Invalid follow-up status' });
+    }
+    const parsedDueAt = dueAt ? new Date(dueAt) : null;
+    if (dueAt && Number.isNaN(parsedDueAt?.getTime())) {
+      return res.status(400).json({ error: 'dueAt must be a valid date' });
+    }
+
+    const access = await getOperationsAccess(requestUser);
+    if (!access.allowed) {
+      return res.status(403).json({ error: 'Operations access required for follow-up updates' });
+    }
+    if (ownerUserId) {
+      const owner = await prisma.user.findUnique({ where: { id: ownerUserId }, select: { id: true } });
+      if (!owner) return res.status(400).json({ error: 'Follow-up owner was not found' });
+    }
+
+    const bookings = await prisma.booking.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, route: { select: { operatorId: true } } },
+    });
+    if (bookings.length !== ids.length) {
+      return res.status(404).json({ error: 'One or more bookings were not found' });
+    }
+    if (access.scopedOperatorIds && bookings.some(booking => !access.scopedOperatorIds!.includes(booking.route.operatorId))) {
+      return res.status(403).json({ error: 'One or more bookings are outside your operator scope' });
+    }
+
+    const closed = status === 'COMPLETED' || status === 'CANCELLED';
+    const updated = await prisma.$transaction(async tx => {
+      const records: any[] = [];
+      for (const booking of bookings) {
+        const record = await tx.bookingFollowUp.upsert({
+          where: { bookingId: booking.id },
+          create: {
+            bookingId: booking.id,
+            ownerUserId: ownerUserId || null,
+            status,
+            nextAction: nextAction.trim(),
+            dueAt: parsedDueAt,
+            outcome: outcome?.trim() || null,
+            closedAt: closed ? new Date() : null,
+          },
+          update: {
+            ownerUserId: ownerUserId || null,
+            status,
+            nextAction: nextAction.trim(),
+            dueAt: parsedDueAt,
+            outcome: outcome?.trim() || null,
+            closedAt: closed ? new Date() : null,
+          },
+        });
+        await tx.bookingLedgerEntry.create({
+          data: {
+            bookingId: booking.id,
+            operatorId: booking.route.operatorId,
+            actorUserId: requestUser.id,
+            actorRole: requestUser.role,
+            action: closed ? 'FOLLOW_UP_CLOSED' : 'FOLLOW_UP_UPDATED',
+            note: nextAction.trim(),
+            metadata: {
+              followUpId: record.id,
+              status,
+              ownerUserId: ownerUserId || null,
+              dueAt: parsedDueAt?.toISOString() || null,
+              outcome: outcome?.trim() || null,
+              bulk: true,
+            },
+          },
+        });
+        records.push(record);
+      }
+      return records;
+    });
+
+    return res.json({ updated: updated.length, followUps: updated });
+  } catch (error: any) {
+    console.error('Error updating booking follow-ups in bulk:', error);
+    return res.status(500).json({ error: error.message || 'Failed to update booking follow-ups' });
+  }
+});
+
+// Operations: create or update the current booking follow-up
+router.put('/:bookingId/follow-up', authenticateToken, async (req: Request, res: Response) => {
+  try {
+    const requestUser = (req as any).user;
+    const { bookingId } = req.params;
+    const { ownerUserId, status = 'OPEN', nextAction, dueAt, outcome } = req.body;
+
+    if (!nextAction || typeof nextAction !== 'string' || nextAction.trim().length < 3) {
+      return res.status(400).json({ error: 'nextAction must contain at least 3 characters' });
+    }
+    if (!Object.values(BookingFollowUpStatus).includes(status)) {
+      return res.status(400).json({ error: 'Invalid follow-up status' });
+    }
+    const parsedDueAt = dueAt ? new Date(dueAt) : null;
+    if (dueAt && Number.isNaN(parsedDueAt?.getTime())) {
+      return res.status(400).json({ error: 'dueAt must be a valid date' });
+    }
+
+    const access = await getOperationsAccess(requestUser);
+    if (!access.allowed) {
+      return res.status(403).json({ error: 'Operations access required for follow-up updates' });
+    }
+
+    const booking = await prisma.booking.findUnique({
+      where: { id: bookingId },
+      select: { id: true, route: { select: { operatorId: true } } },
+    });
+    if (!booking) return res.status(404).json({ error: 'Booking not found' });
+    if (access.scopedOperatorIds && !access.scopedOperatorIds.includes(booking.route.operatorId)) {
+      return res.status(403).json({ error: 'Booking is outside your operator scope' });
+    }
+
+    if (ownerUserId) {
+      const owner = await prisma.user.findUnique({ where: { id: ownerUserId }, select: { id: true } });
+      if (!owner) return res.status(400).json({ error: 'Follow-up owner was not found' });
+    }
+
+    const closed = status === 'COMPLETED' || status === 'CANCELLED';
+    const followUp = await prisma.$transaction(async tx => {
+      const record = await tx.bookingFollowUp.upsert({
+        where: { bookingId },
+        create: {
+          bookingId,
+          ownerUserId: ownerUserId || null,
+          status,
+          nextAction: nextAction.trim(),
+          dueAt: parsedDueAt,
+          outcome: outcome?.trim() || null,
+          closedAt: closed ? new Date() : null,
+        },
+        update: {
+          ownerUserId: ownerUserId || null,
+          status,
+          nextAction: nextAction.trim(),
+          dueAt: parsedDueAt,
+          outcome: outcome?.trim() || null,
+          closedAt: closed ? new Date() : null,
+        },
+        include: {
+          ownerUser: { select: { id: true, firstName: true, lastName: true, role: true } },
+        },
+      });
+      await tx.bookingLedgerEntry.create({
+        data: {
+          bookingId,
+          operatorId: booking.route.operatorId,
+          actorUserId: requestUser.id,
+          actorRole: requestUser.role,
+          action: closed ? 'FOLLOW_UP_CLOSED' : 'FOLLOW_UP_UPDATED',
+          note: nextAction.trim(),
+          metadata: {
+            followUpId: record.id,
+            status,
+            ownerUserId: ownerUserId || null,
+            dueAt: parsedDueAt?.toISOString() || null,
+            outcome: outcome?.trim() || null,
+          },
+        },
+      });
+      return record;
+    });
+
+    return res.json({ followUp });
+  } catch (error: any) {
+    console.error('Error updating booking follow-up:', error);
+    return res.status(500).json({ error: error.message || 'Failed to update booking follow-up' });
   }
 });
 
@@ -958,7 +1341,13 @@ router.post('/', [
         bookings: {
           where: {
             travelDate: new Date(travelDate),
-            status: { in: ['PENDING', 'CONFIRMED'] }
+            OR: [
+              { status: 'CONFIRMED' },
+              {
+                status: 'PENDING',
+                OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: new Date() } }],
+              },
+            ],
           }
         },
         serviceClasses: {
@@ -969,6 +1358,20 @@ router.post('/', [
 
     if (!route || !route.active) {
       return res.status(404).json({ error: 'Route not found or inactive' });
+    }
+
+    let holdExpiresAt: Date;
+    try {
+      const scheduledDeparture = getScheduledDeparture(new Date(travelDate), route.departureTime);
+      holdExpiresAt = calculateOnlineHoldDeadline(
+        new Date(),
+        scheduledDeparture,
+        await getBookingHoldTiers()
+      );
+    } catch (holdError) {
+      return res.status(400).json({
+        error: holdError instanceof Error ? holdError.message : 'Unable to reserve the selected departure',
+      });
     }
 
     const serviceClasses = route.serviceClasses.length > 0
@@ -1097,6 +1500,7 @@ router.post('/', [
           routeId,
           seatNumber: seatNumber,
           travelDate: new Date(travelDate),
+          holdExpiresAt,
           qrCode: '',  // updated below once we have the booking ID
           totalAmount: seatFare,
           passengerFirstName: passenger.firstName,
@@ -1201,7 +1605,13 @@ router.get('/route/:routeId/seats', async (req: Request, res: Response) => {
         bookings: {
           where: {
             travelDate: new Date(travelDate as string),
-            status: { in: ['PENDING', 'CONFIRMED'] }
+            OR: [
+              { status: 'CONFIRMED' },
+              {
+                status: 'PENDING',
+                OR: [{ holdExpiresAt: null }, { holdExpiresAt: { gt: new Date() } }],
+              },
+            ],
           },
           select: {
             seatNumber: true,

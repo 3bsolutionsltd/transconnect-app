@@ -192,7 +192,7 @@ export class NotificationService {
       type: 'BOOKING_CONFIRMATION',
       channels: ['EMAIL', 'SMS', 'PUSH', 'IN_APP'],
       title: 'Booking Received - Payment Pending',
-      body: `Your booking for ${bookingData.route} on ${bookingData.date} has been received. Payment is pending; your ticket will be confirmed after payment.`,
+      body: settings.paymentPendingMessage,
       subject: `Booking Received - Payment Pending - ${bookingData.bookingId}`,
       data: {
         bookingId: bookingData.bookingId,
@@ -209,6 +209,12 @@ export class NotificationService {
         supportEmail: settings.supportEmail,
         supportPhone: settings.supportPhone,
         supportHours: settings.supportHours,
+        paymentPendingMessage: settings.paymentPendingMessage,
+        paymentProcessingMessage: settings.paymentProcessingMessage,
+        paymentConfirmedMessage: settings.paymentConfirmedMessage,
+        paymentFailedMessage: settings.paymentFailedMessage,
+        paymentExpiredMessage: settings.paymentExpiredMessage,
+        cashPaymentMessage: settings.cashPaymentMessage,
       },
       emailCcRecipients: settings.bookingEmailRecipients,
     });
@@ -246,7 +252,7 @@ export class NotificationService {
       type: 'BOOKING_CONFIRMATION',
       channels: ['EMAIL', 'SMS', 'PUSH', 'IN_APP'],
       title: 'Booking Confirmed!',
-      body: `Your ticket for ${bookingData.route} on ${bookingData.date} has been confirmed. Seat ${bookingData.seatNumber}.`,
+      body: settings.paymentConfirmedMessage,
       subject: `Booking Confirmed - ${bookingData.bookingId}`,
       data: {
         bookingId: bookingData.bookingId,
@@ -263,6 +269,12 @@ export class NotificationService {
         supportEmail: settings.supportEmail,
         supportPhone: settings.supportPhone,
         supportHours: settings.supportHours,
+        paymentPendingMessage: settings.paymentPendingMessage,
+        paymentProcessingMessage: settings.paymentProcessingMessage,
+        paymentConfirmedMessage: settings.paymentConfirmedMessage,
+        paymentFailedMessage: settings.paymentFailedMessage,
+        paymentExpiredMessage: settings.paymentExpiredMessage,
+        cashPaymentMessage: settings.cashPaymentMessage,
       },
       emailCcRecipients: settings.bookingEmailRecipients,
     });
@@ -285,7 +297,7 @@ export class NotificationService {
       type: 'PAYMENT_SUCCESS',
       channels: ['EMAIL', 'SMS', 'PUSH', 'IN_APP'],
       title: 'Payment Confirmed!',
-      body: `Your payment of UGX ${paymentData.amount.toLocaleString()} via ${paymentData.method} has been confirmed. Your booking is now active.`,
+      body: settings.paymentConfirmedMessage,
       subject: `Payment Confirmed - ${paymentData.transactionId}`,
       data: {
         bookingId: paymentData.bookingId,
@@ -295,6 +307,7 @@ export class NotificationService {
         transactionId: paymentData.transactionId,
         action: 'REFRESH_BOOKING', // Signal mobile app to refresh booking status
         bookingStatus: 'CONFIRMED', // Include new status
+        paymentConfirmedMessage: settings.paymentConfirmedMessage,
       },
       emailCcRecipients: settings.paymentEmailRecipients,
     });
@@ -324,13 +337,14 @@ export class NotificationService {
       type: 'PAYMENT_FAILED',
       channels: ['EMAIL', 'SMS', 'PUSH', 'IN_APP'],
       title: 'Payment Failed',
-      body: `Your payment of UGX ${paymentData.amount.toLocaleString()} could not be processed. ${paymentData.reason}`,
+      body: `${settings.paymentFailedMessage} ${paymentData.reason}`,
       subject: 'Payment Failed - Action Required',
       data: {
         bookingId: paymentData.bookingId,
         amount: paymentData.amount.toString(),
         method: paymentData.method,
         reason: paymentData.reason,
+        paymentFailedMessage: settings.paymentFailedMessage,
       },
       emailCcRecipients: settings.paymentEmailRecipients,
     });
@@ -388,6 +402,12 @@ export class NotificationService {
         supportEmail: settings.supportEmail || DEFAULT_COMMUNICATION_SETTINGS.supportEmail,
         supportPhone: settings.supportPhone || '',
         supportHours: settings.supportHours || '',
+        paymentPendingMessage: settings.paymentPendingMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentPendingMessage,
+        paymentProcessingMessage: settings.paymentProcessingMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentProcessingMessage,
+        paymentConfirmedMessage: settings.paymentConfirmedMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentConfirmedMessage,
+        paymentFailedMessage: settings.paymentFailedMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentFailedMessage,
+        paymentExpiredMessage: settings.paymentExpiredMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentExpiredMessage,
+        cashPaymentMessage: settings.cashPaymentMessage || DEFAULT_COMMUNICATION_SETTINGS.cashPaymentMessage,
       };
     } catch (error) {
       console.error('Unable to load customer communication settings for notification:', error);
@@ -474,6 +494,7 @@ export class NotificationService {
           supportEmail: data.data.supportEmail,
           supportPhone: data.data.supportPhone,
           supportHours: data.data.supportHours,
+          paymentMessage: data.data.paymentPendingMessage,
         });
       }
 
@@ -493,6 +514,7 @@ export class NotificationService {
         supportEmail: data.data.supportEmail,
         supportPhone: data.data.supportPhone,
         supportHours: data.data.supportHours,
+        paymentMessage: data.data.paymentConfirmedMessage,
       });
     } else if (data.type === 'PAYMENT_SUCCESS' && data.data) {
       return await this.emailService.sendPaymentConfirmation(email, {
@@ -503,6 +525,7 @@ export class NotificationService {
         transactionId: data.data.transactionId,
         date: new Date().toLocaleDateString(),
         emailCcRecipients: data.emailCcRecipients,
+        paymentMessage: data.data.paymentConfirmedMessage,
       });
     } else if (data.type === 'TRIP_REMINDER' && data.data) {
       return await this.emailService.sendTripReminder(email, {
@@ -515,10 +538,17 @@ export class NotificationService {
       });
     } else {
       // Generic email fallback
+      const emailSafe = (value: string) => value.replace(/[&<>"']/g, (character) => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
+      })[character] || character);
       const htmlContent = `
-        <h2>${data.title}</h2>
-        <p>${data.body}</p>
-        ${data.data ? '<pre>' + JSON.stringify(data.data, null, 2) + '</pre>' : ''}
+        <h2>${emailSafe(data.title)}</h2>
+        <p>${emailSafe(data.body)}</p>
+        ${data.data ? '<pre>' + emailSafe(JSON.stringify(data.data, null, 2)) + '</pre>' : ''}
       `;
       return await this.emailService.sendEmail(
         email,
@@ -545,23 +575,32 @@ export class NotificationService {
             if (data.data.paymentStatus === 'PENDING') {
               return await this.smsService.sendSMS({
                 phoneNumber,
-                message: `TransConnect booking received - payment pending.\nBooking ID: ${data.data.bookingId}\nRoute: ${data.data.route}\nDate: ${data.data.date}\nSeat: ${data.data.seatNumber}\nAmount due: UGX ${parseInt(data.data.amount).toLocaleString()}\nYour ticket will be confirmed after payment.`,
+                message: `TransConnect booking received - payment pending.\nBooking ID: ${data.data.bookingId}\nRoute: ${data.data.route}\nDate: ${data.data.date}\nSeat: ${data.data.seatNumber}\nAmount due: UGX ${parseInt(data.data.amount).toLocaleString()}\n${data.data.paymentPendingMessage || 'Your ticket will be confirmed after payment.'}`,
               });
             }
 
-            return await this.smsService.sendBookingConfirmation(phoneNumber, data.data);
+            return await this.smsService.sendSMS({
+              phoneNumber,
+              message: `${data.data.paymentConfirmedMessage || 'Your booking is confirmed after payment.'}\nBooking reference: ${data.data.bookingId}`,
+            });
           }
           break;
         
         case 'PAYMENT_SUCCESS':
           if (data.data) {
-            return await this.smsService.sendPaymentSuccess(phoneNumber, data.data);
+            return await this.smsService.sendSMS({
+              phoneNumber,
+              message: `${data.data.paymentConfirmedMessage || 'Your payment is confirmed.'}\nBooking reference: ${data.data.bookingId}\nPayment reference: ${data.data.transactionId}`,
+            });
           }
           break;
         
         case 'PAYMENT_FAILED':
           if (data.data) {
-            return await this.smsService.sendPaymentFailed(phoneNumber, data.data);
+            return await this.smsService.sendSMS({
+              phoneNumber,
+              message: `${data.data.paymentFailedMessage || 'Your payment was not confirmed.'}\nBooking reference: ${data.data.bookingId}\n${data.data.reason || ''}`,
+            });
           }
           break;
         

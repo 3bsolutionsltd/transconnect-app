@@ -4,6 +4,12 @@ import { prisma } from '../lib/prisma';
 import { EmailService } from './email.service';
 import { PaymentGatewayFactory, StandardPaymentRequest } from './payment-gateway.factory';
 import { calculateDiscountAmount, calculatePaymentFeeQuote } from './payment-fee.service';
+import {
+  calculateOnlineHoldDeadline,
+  getBookingHoldTiers,
+  getScheduledDeparture,
+} from './booking-hold-policy.service';
+import { ensurePesapalReconciliation } from './payment-reconciliation.service';
 
 const escapeHtml = (value: string) => value
   .replace(/&/g, '&amp;')
@@ -42,6 +48,8 @@ export async function createSupportPaymentRequest(
   }
 
   const prepared = await prisma.$transaction(async (tx) => {
+    const now = new Date();
+    const holdTiers = await getBookingHoldTiers(tx);
     const bookings = await tx.booking.findMany({
       where: { id: { in: uniqueBookingIds } },
       include: {
@@ -66,6 +74,9 @@ export async function createSupportPaymentRequest(
     if (bookings.some((booking) => booking.status !== 'PENDING')) {
       throw new Error('Only pending bookings can be included');
     }
+    if (bookings.some((booking) => booking.holdExpiresAt && booking.holdExpiresAt <= now)) {
+      throw new Error('One or more selected seat holds have expired');
+    }
     if (bookings.some((booking) => booking.payment && booking.payment.status !== 'FAILED')) {
       throw new Error('A selected booking already has a payment in progress or completed');
     }
@@ -76,6 +87,12 @@ export async function createSupportPaymentRequest(
 
     const existingOrder = bookings[0].bookingOrder;
     if (existingOrder) {
+      if (
+        existingOrder.reservationStatus === 'EXPIRED' ||
+        (existingOrder.holdExpiresAt && existingOrder.holdExpiresAt <= now)
+      ) {
+        throw new Error('The booking order seat hold has expired');
+      }
       const selectedIds = new Set(uniqueBookingIds);
       if (
         !['RETURN', 'MULTI_SEAT', 'SUPPORT_PAYMENT'].includes(existingOrder.type) ||
@@ -93,6 +110,32 @@ export async function createSupportPaymentRequest(
       }
       if (!['PENDING', 'FAILED'].includes(existingOrder.paymentStatus)) {
         throw new Error('The booking order is no longer awaiting payment');
+      }
+    }
+    const bookingHoldDeadlines = new Map(bookings.map((booking) => [
+      booking.id,
+      booking.holdExpiresAt || calculateOnlineHoldDeadline(
+        now,
+        getScheduledDeparture(booking.travelDate, booking.route.departureTime),
+        holdTiers,
+      ),
+    ]));
+    const orderHoldDeadlineCandidates = [
+      ...bookingHoldDeadlines.values(),
+      ...(existingOrder?.holdExpiresAt ? [existingOrder.holdExpiresAt] : []),
+    ];
+    const orderHoldExpiresAt = new Date(Math.min(
+      ...orderHoldDeadlineCandidates.map((deadline) => deadline.getTime()),
+    ));
+    for (const booking of bookings) {
+      if (!booking.holdExpiresAt) {
+        const holdUpdate = await tx.booking.updateMany({
+          where: { id: booking.id, status: 'PENDING', holdExpiresAt: null },
+          data: { holdExpiresAt: bookingHoldDeadlines.get(booking.id) },
+        });
+        if (holdUpdate.count !== 1) {
+          throw new Error('A selected booking changed while the payment hold was being prepared');
+        }
       }
     }
 
@@ -192,6 +235,7 @@ export async function createSupportPaymentRequest(
             type: 'SUPPORT_PAYMENT',
             paymentStatus: 'PENDING',
             totalAmount: subtotal,
+            holdExpiresAt: orderHoldExpiresAt,
             ...discountFields,
           },
         })
@@ -200,6 +244,7 @@ export async function createSupportPaymentRequest(
             userId: passenger.id,
             type: 'SUPPORT_PAYMENT',
             totalAmount: subtotal,
+            holdExpiresAt: orderHoldExpiresAt,
             ...discountFields,
           },
         });
@@ -286,6 +331,9 @@ export async function createSupportPaymentRequest(
       throw new Error('PesaPal did not return a payment link');
     }
     checkoutUrl = providerResponse.checkoutUrl;
+    const providerMerchantReference = typeof providerResponse.providerData?.merchantReference === 'string'
+      ? providerResponse.providerData.merchantReference
+      : prepared.payment.reference || '';
 
     await prisma.payment.update({
       where: { id: prepared.payment.id },
@@ -293,10 +341,26 @@ export async function createSupportPaymentRequest(
         transactionId: providerResponse.transactionId,
         metadata: {
           ...(prepared.payment.metadata as object || {}),
-          providerResponse,
+          providerResponse: {
+            transactionId: providerResponse.transactionId,
+            status: providerResponse.status,
+            checkoutUrl: providerResponse.checkoutUrl,
+            providerData: {
+              orderTrackingId: providerResponse.transactionId,
+              merchantReference: providerMerchantReference,
+            },
+          },
         },
       },
     });
+    try {
+      await ensurePesapalReconciliation(prepared.payment.id);
+    } catch (reconciliationError) {
+      console.error(
+        `[PesaPal] Could not create reconciliation record for support payment ${prepared.payment.id}:`,
+        reconciliationError,
+      );
+    }
 
     await prisma.bookingLedgerEntry.createMany({
       data: prepared.bookings.map((booking) => ({

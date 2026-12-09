@@ -7,15 +7,19 @@ import {
   ScrollView,
   ActivityIndicator,
   RefreshControl,
+  Alert,
   TextInput,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { format, isPast, isFuture, isToday } from 'date-fns';
-import { bookingsApi } from '../../services/api';
+import { bookingsApi, customerCommunicationsApi } from '../../services/api';
 import { offlineStorage } from '../../services/offlineStorage';
 import { useAuth } from '../../contexts/AuthContext';
+import { canCancelBooking, canRequestTransfer } from '../../utils/bookingUtils';
+import { cancelBookingAndSync } from '../../services/bookingService';
+import type { CustomerCommunicationInfo } from '../../services/customerCommunications';
 
 interface BookingRecord {
   id: string;
@@ -41,11 +45,17 @@ interface BookingRecord {
 }
 
 // Memoized booking card component for better performance
-const BookingCard = React.memo(({ booking, onPress, onTransfer, onPayNow, getStatusColor, getStatusText }: any) => {
+const BookingCard = React.memo(({ booking, onPress, onTransfer, onCancel, onPayNow, getStatusColor, getStatusText, communicationInfo }: any) => {
   const paymentStatus = booking.payment?.status
     || booking.bookingOrder?.payment?.status
     || booking.bookingOrder?.paymentStatus;
+  const paymentMethod = booking.payment?.method || booking.bookingOrder?.payment?.method;
   const isUnpaid = booking.status === 'PENDING' && paymentStatus !== 'COMPLETED';
+  const paymentGuidance = paymentMethod === 'CASH'
+    ? communicationInfo?.cashPaymentMessage || 'Cash reservations are not confirmed until the operator records payment.'
+    : paymentStatus === 'PROCESSING'
+      ? communicationInfo?.paymentProcessingMessage || 'Payment submitted. TransConnect is checking with the provider.'
+      : communicationInfo?.paymentPendingMessage || 'Your booking is pending payment and is not yet a confirmed ticket.';
   
   return (
     <View key={booking.id} style={styles.bookingCard}>
@@ -95,10 +105,15 @@ const BookingCard = React.memo(({ booking, onPress, onTransfer, onPayNow, getSta
           </View>
         )}
       </View>
+      {isUnpaid && (
+        <View style={styles.paymentGuidanceBox}>
+          <Text style={styles.paymentGuidanceText}>{paymentGuidance}</Text>
+        </View>
+      )}
 
       <View style={styles.actionRow}>
         {isUnpaid && booking.status === 'PENDING' && (!booking.bookingOrder || booking.legType === 'OUTBOUND') && (
-          <TouchableOpacity 
+          <TouchableOpacity
             style={styles.payNowButton}
             onPress={() => onPayNow(booking)}
           >
@@ -115,13 +130,22 @@ const BookingCard = React.memo(({ booking, onPress, onTransfer, onPayNow, getSta
             <Text style={styles.viewTicketText}>View Ticket</Text>
           </TouchableOpacity>
         )}
-        {booking.status === 'CONFIRMED' && new Date(booking.travelDate) >= new Date() && (
+        {canRequestTransfer(booking) && (
           <TouchableOpacity 
             style={styles.transferButton}
             onPress={() => onTransfer(booking)}
           >
             <Ionicons name="swap-horizontal-outline" size={16} color="#8B5CF6" />
             <Text style={styles.transferButtonText}>Transfer</Text>
+          </TouchableOpacity>
+        )}
+        {onCancel && canCancelBooking(booking) && (
+          <TouchableOpacity
+            style={styles.cancelButton}
+            onPress={() => onCancel(booking)}
+          >
+            <Ionicons name="trash-outline" size={16} color="#EF4444" />
+            <Text style={styles.cancelButtonText}>Cancel</Text>
           </TouchableOpacity>
         )}
         <TouchableOpacity style={styles.detailsButton} onPress={() => onPress(booking)}>
@@ -137,6 +161,21 @@ export default function BookingsScreen({ navigation }: any) {
   const [filter, setFilter] = useState<'all' | 'upcoming' | 'past'>('all');
   const [isOffline, setIsOffline] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [communicationInfo, setCommunicationInfo] = useState<CustomerCommunicationInfo | null>(null);
+  const [communicationError, setCommunicationError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    customerCommunicationsApi.getPublic()
+      .then((response) => {
+        if (active) setCommunicationInfo(response.data);
+      })
+      .catch((loadError: unknown) => {
+        console.error('Unable to load booking payment guidance:', loadError);
+        if (active) setCommunicationError('Configured payment guidance is unavailable; booking status remains authoritative.');
+      });
+    return () => { active = false; };
+  }, []);
 
   const { data: bookings, isLoading, error, refetch, isRefetching } = useQuery<BookingRecord[]>({
     queryKey: ['my-bookings'],
@@ -264,6 +303,36 @@ export default function BookingsScreen({ navigation }: any) {
     }, { total: 0, upcoming: 0, past: 0, totalSpent: 0 });
   }, [bookings]);
 
+  const queryClient = useQueryClient();
+
+  const cancelMutation = useMutation({
+    mutationFn: (booking: any) => cancelBookingAndSync(booking.id, booking),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['my-bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['my-transfers'] });
+      Alert.alert('Booking Cancelled', 'Your booking has been cancelled successfully.');
+    },
+    onError: (err: any) => {
+      const message = err?.response?.data?.message || err?.response?.data?.error || 'Failed to cancel booking. Please try again.';
+      Alert.alert('Error', message);
+    },
+  });
+
+  const handleCancelBooking = (booking: any) => {
+    Alert.alert(
+      'Cancel Booking',
+      `Are you sure you want to cancel booking #${booking.id.slice(0, 8)}?`,
+      [
+        { text: 'No', style: 'cancel' },
+        {
+          text: 'Yes, Cancel',
+          style: 'destructive',
+          onPress: () => cancelMutation.mutate(booking),
+        },
+      ]
+    );
+  };
+
   const filteredBookings = filterBookings();
 
   if (isLoading && !bookings) {
@@ -334,6 +403,9 @@ export default function BookingsScreen({ navigation }: any) {
           </View>
         )}
       </View>
+      {communicationError ? (
+        <Text style={styles.guidanceError}>{communicationError}</Text>
+      ) : null}
       {/* Search Bar */}
       <View style={styles.searchContainer}>
         <Ionicons name="search-outline" size={20} color="#9CA3AF" style={styles.searchIcon} />
@@ -417,6 +489,7 @@ export default function BookingsScreen({ navigation }: any) {
               booking={booking}
               onPress={(booking: any) => navigation.navigate('TicketDetail', { booking })}
               onTransfer={(booking: any) => navigation.navigate('TransferRequest', { booking })}
+              onCancel={handleCancelBooking}
               onPayNow={(booking: any) => {
                 // Navigate to a payment retry screen with booking details
                 navigation.navigate('Payment', {
@@ -442,6 +515,7 @@ export default function BookingsScreen({ navigation }: any) {
               }}
               getStatusColor={getStatusColor}
               getStatusText={getStatusText}
+              communicationInfo={communicationInfo}
             />
           ))
         ) : (
@@ -720,6 +794,22 @@ const styles = StyleSheet.create({
     color: '#6B7280',
     marginLeft: 4,
   },
+  paymentGuidanceBox: {
+    backgroundColor: '#FFFBEB',
+    borderRadius: 8,
+    marginBottom: 12,
+    padding: 10,
+  },
+  paymentGuidanceText: {
+    color: '#92400E',
+    fontSize: 13,
+  },
+  guidanceError: {
+    color: '#92400E',
+    fontSize: 12,
+    paddingHorizontal: 20,
+    paddingTop: 8,
+  },
   actionRow: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
@@ -752,6 +842,21 @@ const styles = StyleSheet.create({
   transferButtonText: {
     fontSize: 14,
     color: '#8B5CF6',
+    fontWeight: '600',
+    marginLeft: 4,
+  },
+  cancelButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FEF2F2',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    marginRight: 8,
+  },
+  cancelButtonText: {
+    fontSize: 14,
+    color: '#B91C1C',
     fontWeight: '600',
     marginLeft: 4,
   },

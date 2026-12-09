@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { apiClient } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
+import CustomerSupportButton from '../../components/CustomerSupportButton';
 
 const OTP_LENGTH = 6;
 
@@ -65,12 +66,11 @@ export default function PhoneLoginScreen({ route, navigation }: any) {
         Alert.alert('Verification Code Sent', deliveryInstruction);
       }
     } catch (err: any) {
-      const msg =
-        err?.response?.data?.details ||
-        err?.response?.data?.error ||
-        err?.response?.data?.message ||
-        'Failed to send OTP. Please try again.';
-      Alert.alert('Error', msg);
+      const apiMessage = err?.response?.data?.error || err?.response?.data?.message;
+      Alert.alert(
+        'Unable to send code',
+        typeof apiMessage === 'string' ? apiMessage : 'We could not send a verification code. Please try again or contact support.'
+      );
     } finally {
       setLoading(false);
     }
@@ -278,8 +278,17 @@ export default function PhoneLoginScreen({ route, navigation }: any) {
                   {resendTimer > 0 ? `Resend code in ${resendTimer}s` : 'Resend code'}
                 </Text>
               </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.switchBtn}
+                onPress={() => navigation.navigate('Login')}
+                disabled={loading}
+              >
+                <Text style={styles.switchText}>Did not receive SMS? Use Email Login</Text>
+              </TouchableOpacity>
             </View>
           )}
+          <CustomerSupportButton message="I need help signing in or receiving a verification code." />
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

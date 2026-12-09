@@ -79,10 +79,14 @@ export default function RegisterScreen({ navigation }: any) {
         password: formData.password,
         role: 'PASSENGER',
       });
-      if (result?.verificationRequired) {
+      const needsVerification =
+        result?.verificationRequired ||
+        !!result?.email;
+
+      if (needsVerification) {
         setIsLoading(false);
-        // Navigate immediately to verification screen
-        navigation.navigate('EmailVerification', {
+        // Replace to ensure verification screen is shown immediately after signup.
+        navigation.replace('EmailVerification', {
           email: result.email || formData.email,
         });
         return; // Exit early to prevent finally block

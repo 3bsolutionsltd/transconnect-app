@@ -29,6 +29,7 @@ export default function MasterBookings() {
   // Data
   const [bookings, setBookings]   = useState<any[]>([]);
   const [stats, setStats]         = useState<any>({});
+  const [operationsSummary, setOperationsSummary] = useState<any>(null);
   const [operators, setOperators] = useState<any[]>([]);
   const [agents, setAgents]       = useState<any[]>([]);
   const [loading, setLoading]     = useState(true);
@@ -38,6 +39,7 @@ export default function MasterBookings() {
   const [search, setSearch]             = useState(linkedBookingId);
   const [statusFilter, setStatusFilter] = useState('');
   const [paymentFilter, setPaymentFilter] = useState('');
+  const [queueFilter, setQueueFilter] = useState('');
   const [operatorFilter, setOperatorFilter] = useState('');
   const [dateFrom, setDateFrom]         = useState('');
   const [dateTo, setDateTo]             = useState('');
@@ -52,11 +54,16 @@ export default function MasterBookings() {
   const [assigningId, setAssigningId]   = useState<string | null>(null);
   const [ledgerLoadingId, setLedgerLoadingId] = useState<string | null>(null);
   const [ledgerNotesSavingId, setLedgerNotesSavingId] = useState<string | null>(null);
+  const [followUpSavingId, setFollowUpSavingId] = useState<string | null>(null);
   const [assignmentDrafts, setAssignmentDrafts] = useState<Record<string, { agentId: string; note: string }>>({});
   const [ledgerNotes, setLedgerNotes] = useState<Record<string, string>>({});
   const [ledgerByBooking, setLedgerByBooking] = useState<Record<string, any[]>>({});
+  const [followUpDrafts, setFollowUpDrafts] = useState<Record<string, { nextAction: string; dueAt: string; status: string; outcome: string }>>({});
+  const [selectedBookingIds, setSelectedBookingIds] = useState<string[]>([]);
+  const [bulkFollowUp, setBulkFollowUp] = useState({ ownerUserId: '', status: 'OPEN', nextAction: '', dueAt: '', outcome: '' });
+  const [bulkSaving, setBulkSaving] = useState(false);
 
-  const fetchBookings = useCallback(async (resetPage = false) => {
+  const fetchBookings = useCallback(async (resetPage = false, queueOverride?: string) => {
     const currentPage = resetPage ? 1 : page;
     if (resetPage) setPage(1);
 
@@ -69,6 +76,7 @@ export default function MasterBookings() {
         ...(search        && { search }),
         ...(statusFilter  && { status: statusFilter }),
         ...(paymentFilter && { paymentStatus: paymentFilter }),
+        ...((queueOverride || queueFilter) && { queue: queueOverride || queueFilter }),
         ...(operatorFilter && { operatorId: operatorFilter }),
         ...(dateFrom      && { dateFrom }),
         ...(dateTo        && { dateTo }),
@@ -87,7 +95,7 @@ export default function MasterBookings() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, statusFilter, paymentFilter, operatorFilter, dateFrom, dateTo, token]);
+  }, [page, search, statusFilter, paymentFilter, queueFilter, operatorFilter, dateFrom, dateTo, token]);
 
   const fetchOperators = useCallback(async () => {
     try {
@@ -113,12 +121,55 @@ export default function MasterBookings() {
     } catch {}
   }, [token]);
 
+  const fetchOperationsSummary = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/bookings/admin/operations-summary`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) setOperationsSummary(await res.json());
+    } catch {}
+  }, [token]);
+
   // Intentionally run once on mount; subsequent loads are user-triggered via Apply/Refresh.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { fetchBookings(); fetchOperators(); fetchAgents(); }, []);
+  useEffect(() => { fetchBookings(); fetchOperators(); fetchAgents(); fetchOperationsSummary(); }, []);
   // Intentionally fetch only when page changes to keep filter application explicit.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { fetchBookings(); }, [page]);
+
+  useEffect(() => {
+    setSelectedBookingIds(current => current.filter(id => bookings.some(booking => booking.id === id)));
+  }, [bookings]);
+
+  const handleBulkFollowUp = async () => {
+    if (selectedBookingIds.length === 0 || bulkFollowUp.nextAction.trim().length < 3) {
+      alert('Select bookings and enter a next action of at least 3 characters');
+      return;
+    }
+    setBulkSaving(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/bookings/admin/follow-ups/bulk`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bookingIds: selectedBookingIds,
+          ...bulkFollowUp,
+          ownerUserId: bulkFollowUp.ownerUserId || null,
+          dueAt: bulkFollowUp.dueAt || null,
+          outcome: bulkFollowUp.outcome.trim() || null,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setSelectedBookingIds([]);
+      setBulkFollowUp({ ownerUserId: '', status: 'OPEN', nextAction: '', dueAt: '', outcome: '' });
+      await fetchBookings();
+      await fetchOperationsSummary();
+    } catch (e: any) {
+      alert('Failed to update follow-ups: ' + e.message);
+    } finally {
+      setBulkSaving(false);
+    }
+  };
 
   const handleConfirm = async (bookingId: string) => {
     setConfirmingId(bookingId);
@@ -201,6 +252,33 @@ export default function MasterBookings() {
     }
   };
 
+  const handleSaveFollowUp = async (bookingId: string) => {
+    const draft = followUpDrafts[bookingId];
+    if (!draft?.nextAction.trim()) {
+      alert('Enter the next action first');
+      return;
+    }
+    setFollowUpSavingId(bookingId);
+    try {
+      const res = await fetch(`${API_BASE_URL}/bookings/${bookingId}/follow-up`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nextAction: draft.nextAction.trim(),
+          dueAt: draft.dueAt || null,
+          status: draft.status,
+          outcome: draft.outcome.trim() || null,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      await fetchBookings();
+    } catch (e: any) {
+      alert('Failed to save follow-up: ' + e.message);
+    } finally {
+      setFollowUpSavingId(null);
+    }
+  };
+
   const exportCSV = () => {
     const rows = [
       ['ID', 'Passenger', 'Phone', 'Route', 'Travel Date', 'Booked At', 'Seat', 'Status', 'Payment', 'Amount', 'Operator'],
@@ -275,6 +353,41 @@ export default function MasterBookings() {
         ))}
       </div>
 
+      {operationsSummary && (
+        <section className="bg-white rounded-xl border p-4" aria-labelledby="operations-workload-heading">
+          <div className="flex items-center justify-between gap-3 mb-3">
+            <div>
+              <h2 id="operations-workload-heading" className="text-sm font-semibold text-gray-900">Operations workload</h2>
+              <p className="text-xs text-gray-500 mt-1">Items needing attention across the current operator scope</p>
+            </div>
+            <span className="text-xs text-gray-400">
+              Updated {new Date(operationsSummary.generatedAt).toLocaleTimeString()}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {[
+              ['Pending payments', operationsSummary.queues?.pendingPayments, 'pending-payment'],
+              ['Overdue holds', operationsSummary.queues?.overdueHolds, 'overdue'],
+              ['Travel within 24h', operationsSummary.queues?.travelApproaching, 'travel-approaching'],
+              ['Abandoned checkout', operationsSummary.queues?.abandonedCheckouts, 'abandoned-checkout'],
+              ['Overdue follow-ups', operationsSummary.queues?.overdueFollowUps, 'follow-up-overdue'],
+              ['Reconciliation required', operationsSummary.queues?.reconciliationRequired, 'reconciliation-required'],
+            ].map(([label, value, queue]) => (
+              <button
+                key={String(label)}
+                type="button"
+                onClick={() => { setQueueFilter(String(queue)); fetchBookings(true, String(queue)); }}
+                className="rounded-lg bg-gray-50 border p-3 text-left hover:border-blue-300 hover:bg-blue-50 transition-colors"
+              >
+                <div className="text-2xl font-bold text-gray-900">{value || 0}</div>
+                <div className="text-xs leading-4 text-gray-600 mt-1">{String(label)}</div>
+                <div className="text-[11px] text-blue-600 mt-2">View queue →</div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Filters */}
       <div className="bg-white rounded-xl border p-4 space-y-3">
         <div className="flex items-center gap-2 text-sm font-medium text-gray-700">
@@ -308,6 +421,17 @@ export default function MasterBookings() {
             ))}
           </select>
 
+          <select value={queueFilter} onChange={e => setQueueFilter(e.target.value)}
+            className="text-sm border rounded-lg px-3 py-2">
+            <option value="">All Work Queues</option>
+            <option value="pending-payment">Pending payment</option>
+            <option value="overdue">Overdue holds</option>
+            <option value="travel-approaching">Travel within 24 hours</option>
+            <option value="abandoned-checkout">Abandoned checkout (30+ min)</option>
+            <option value="reconciliation-required">Payment reconciliation</option>
+            <option value="follow-up-overdue">Overdue follow-ups</option>
+          </select>
+
           <select value={operatorFilter} onChange={e => setOperatorFilter(e.target.value)}
             className="text-sm border rounded-lg px-3 py-2">
             <option value="">All Operators</option>
@@ -335,10 +459,11 @@ export default function MasterBookings() {
             <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)}
               className="text-sm border rounded-lg px-2 py-1" />
           </div>
-          {(search || statusFilter || paymentFilter || operatorFilter || dateFrom || dateTo) && (
+          {(search || statusFilter || paymentFilter || queueFilter || operatorFilter || dateFrom || dateTo) && (
             <button
               onClick={() => {
                 setSearch(''); setStatusFilter(''); setPaymentFilter('');
+                setQueueFilter('');
                 setOperatorFilter(''); setDateFrom(''); setDateTo('');
                 setTimeout(() => fetchBookings(true), 0);
               }}
@@ -370,10 +495,43 @@ export default function MasterBookings() {
           </div>
         ) : (
           <>
+            {selectedBookingIds.length > 0 && (
+              <div className="border-b bg-blue-50 p-4 space-y-3">
+                <div className="text-sm font-semibold text-blue-900">
+                  Bulk follow-up for {selectedBookingIds.length} booking{selectedBookingIds.length === 1 ? '' : 's'}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-5 gap-2">
+                  <select value={bulkFollowUp.ownerUserId} onChange={e => setBulkFollowUp(prev => ({ ...prev, ownerUserId: e.target.value }))} className="text-sm border rounded-lg px-2 py-2">
+                    <option value="">Unassigned owner</option>
+                    {agents.map((agent: any) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                  </select>
+                  <select value={bulkFollowUp.status} onChange={e => setBulkFollowUp(prev => ({ ...prev, status: e.target.value }))} className="text-sm border rounded-lg px-2 py-2">
+                    <option value="OPEN">Open</option>
+                    <option value="IN_PROGRESS">In progress</option>
+                    <option value="COMPLETED">Completed</option>
+                    <option value="CANCELLED">Cancelled</option>
+                  </select>
+                  <input value={bulkFollowUp.nextAction} onChange={e => setBulkFollowUp(prev => ({ ...prev, nextAction: e.target.value }))} placeholder="Next action" className="text-sm border rounded-lg px-2 py-2" />
+                  <input type="datetime-local" value={bulkFollowUp.dueAt} onChange={e => setBulkFollowUp(prev => ({ ...prev, dueAt: e.target.value }))} className="text-sm border rounded-lg px-2 py-2" />
+                  <button onClick={handleBulkFollowUp} disabled={bulkSaving} className="px-3 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50">
+                    {bulkSaving ? 'Saving…' : 'Apply follow-up'}
+                  </button>
+                </div>
+                <input value={bulkFollowUp.outcome} onChange={e => setBulkFollowUp(prev => ({ ...prev, outcome: e.target.value }))} placeholder="Optional outcome" className="w-full text-sm border rounded-lg px-2 py-2" />
+              </div>
+            )}
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="bg-gray-50 border-b">
                   <tr>
+                    <th className="px-4 py-3 text-left">
+                      <input
+                        type="checkbox"
+                        checked={bookings.length > 0 && bookings.every(booking => selectedBookingIds.includes(booking.id))}
+                        onChange={event => setSelectedBookingIds(event.target.checked ? bookings.map(booking => booking.id) : [])}
+                        aria-label="Select all visible bookings"
+                      />
+                    </th>
                     {['Booking','Passenger','Route','Travel Date','Booked At','Seat','Status','Payment Method/Status','Amount','Operator','Assignment / Actions'].map(h => (
                       <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap">
                         {h}
@@ -388,6 +546,16 @@ export default function MasterBookings() {
                         className="hover:bg-gray-50 cursor-pointer"
                         onClick={() => setExpandedId(expandedId === booking.id ? null : booking.id)}
                       >
+                        <td className="px-4 py-3" onClick={e => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={selectedBookingIds.includes(booking.id)}
+                            onChange={event => setSelectedBookingIds(current => event.target.checked
+                              ? [...current, booking.id]
+                              : current.filter(id => id !== booking.id))}
+                            aria-label={`Select booking ${booking.id}`}
+                          />
+                        </td>
                         {/* Booking ID */}
                         <td className="px-4 py-3 font-mono text-xs text-gray-500">
                           #{booking.id.slice(-8).toUpperCase()}
@@ -487,7 +655,7 @@ export default function MasterBookings() {
                       {/* Expanded row */}
                       {expandedId === booking.id && (
                         <tr className="bg-blue-50">
-                          <td colSpan={11} className="px-6 py-4">
+                          <td colSpan={12} className="px-6 py-4">
                             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                               <div>
                                 <span className="text-gray-500 block text-xs mb-1">Full Booking ID</span>
@@ -518,6 +686,14 @@ export default function MasterBookings() {
                               <div>
                                 <span className="text-gray-500 block text-xs mb-1">Current Assignment</span>
                                 <span>{booking.assignments?.[0]?.agent?.name || 'Unassigned'}</span>
+                              </div>
+                              <div>
+                                <span className="text-gray-500 block text-xs mb-1">Follow-up</span>
+                                <span>
+                                  {booking.followUp
+                                    ? `${booking.followUp.status.replace(/_/g, ' ')}${booking.followUp.dueAt ? ` · due ${new Date(booking.followUp.dueAt).toLocaleString()}` : ''}`
+                                    : 'No follow-up'}
+                                </span>
                               </div>
                             </div>
 
@@ -606,6 +782,54 @@ export default function MasterBookings() {
                                   </div>
                                 </div>
                               </div>
+                            </div>
+                            <div className="mt-5 bg-white rounded-lg border p-4">
+                              <h3 className="text-sm font-semibold text-gray-900 mb-3">Current follow-up</h3>
+                              {(() => {
+                                const existing = booking.followUp;
+                                const draft = followUpDrafts[booking.id] || {
+                                  nextAction: existing?.nextAction || '',
+                                  dueAt: existing?.dueAt ? new Date(existing.dueAt).toISOString().slice(0, 16) : '',
+                                  status: existing?.status || 'OPEN',
+                                  outcome: existing?.outcome || '',
+                                };
+                                return (
+                                  <div className="grid gap-3 md:grid-cols-4">
+                                    <input
+                                      value={draft.nextAction}
+                                      onChange={e => setFollowUpDrafts(prev => ({ ...prev, [booking.id]: { ...draft, nextAction: e.target.value } }))}
+                                      placeholder="Next action"
+                                      className="md:col-span-2 px-3 py-2 border rounded-lg text-sm"
+                                    />
+                                    <input
+                                      type="datetime-local"
+                                      value={draft.dueAt}
+                                      onChange={e => setFollowUpDrafts(prev => ({ ...prev, [booking.id]: { ...draft, dueAt: e.target.value } }))}
+                                      className="px-3 py-2 border rounded-lg text-sm"
+                                    />
+                                    <select
+                                      value={draft.status}
+                                      onChange={e => setFollowUpDrafts(prev => ({ ...prev, [booking.id]: { ...draft, status: e.target.value } }))}
+                                      className="px-3 py-2 border rounded-lg text-sm"
+                                    >
+                                      {['OPEN', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'].map(status => <option key={status} value={status}>{status.replace('_', ' ')}</option>)}
+                                    </select>
+                                    <input
+                                      value={draft.outcome}
+                                      onChange={e => setFollowUpDrafts(prev => ({ ...prev, [booking.id]: { ...draft, outcome: e.target.value } }))}
+                                      placeholder="Outcome when closing"
+                                      className="md:col-span-3 px-3 py-2 border rounded-lg text-sm"
+                                    />
+                                    <button
+                                      onClick={() => handleSaveFollowUp(booking.id)}
+                                      disabled={followUpSavingId === booking.id}
+                                      className="px-3 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
+                                    >
+                                      {followUpSavingId === booking.id ? 'Saving…' : 'Save follow-up'}
+                                    </button>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           </td>
                         </tr>

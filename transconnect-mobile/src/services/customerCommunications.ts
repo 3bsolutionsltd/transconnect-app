@@ -8,6 +8,12 @@ export interface CustomerCommunicationInfo {
   supportHours: string;
   ticketInstructions: string;
   operatorPickupNotes: string;
+  paymentPendingMessage: string;
+  paymentProcessingMessage: string;
+  paymentConfirmedMessage: string;
+  paymentFailedMessage: string;
+  paymentExpiredMessage: string;
+  cashPaymentMessage: string;
 }
 
 export const DEFAULT_TICKET_INSTRUCTIONS = [

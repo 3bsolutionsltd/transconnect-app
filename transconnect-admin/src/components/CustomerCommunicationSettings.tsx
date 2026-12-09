@@ -13,6 +13,12 @@ type SettingsDraft = {
   supportPhone: string;
   supportHours: string;
   ticketInstructions: string;
+  paymentPendingMessage: string;
+  paymentProcessingMessage: string;
+  paymentConfirmedMessage: string;
+  paymentFailedMessage: string;
+  paymentExpiredMessage: string;
+  cashPaymentMessage: string;
 };
 
 type OperatorPickupNote = {
@@ -231,6 +237,34 @@ export default function CustomerCommunicationSettings() {
           ))}
           {operators.length === 0 && <p className="text-sm text-gray-500">No operators are available to configure.</p>}
         </div>
+      </section>
+
+      <section className="space-y-4 rounded-xl border border-gray-200 bg-white p-4">
+        <div>
+          <h3 className="font-semibold text-gray-900">Payment status messages</h3>
+          <p className="mt-1 text-xs text-gray-500">
+            These messages explain payment and seat status to passengers. Keep pending payment distinct from a confirmed ticket.
+          </p>
+        </div>
+        {([
+          ['paymentPendingMessage', 'Payment pending and seat hold'],
+          ['paymentProcessingMessage', 'Payment processing'],
+          ['paymentConfirmedMessage', 'Payment confirmed'],
+          ['paymentFailedMessage', 'Payment failed'],
+          ['paymentExpiredMessage', 'Reservation expired'],
+          ['cashPaymentMessage', 'Cash/payment-at-park instructions'],
+        ] as const).map(([key, label]) => (
+          <label key={key} className="block text-sm font-medium text-gray-700">
+            {label}
+            <textarea
+              rows={3}
+              maxLength={2000}
+              value={settings[key]}
+              onChange={(event) => updateSettings({ [key]: event.target.value })}
+              className="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2"
+            />
+          </label>
+        ))}
       </section>
 
       <button type="submit" disabled={saving} className="rounded-lg bg-blue-700 px-5 py-3 font-semibold text-white disabled:opacity-60">

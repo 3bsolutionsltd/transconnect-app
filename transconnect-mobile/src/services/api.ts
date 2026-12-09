@@ -3,7 +3,7 @@ import Constants from 'expo-constants';
 import { secureStorage } from './storage';
 
 // Use environment variable first, then Expo config, then default to VPS
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL ||
+export const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL ||
   Constants.expoConfig?.extra?.apiUrl || 
   'https://api.transconnect.app/api';
 
@@ -25,6 +25,16 @@ apiClient.interceptors.request.use(async (config) => {
   } catch (error) {
     console.error('Error getting auth token:', error);
   }
+
+  // Bodies are never logged: they carry passwords and payment details.
+  if (__DEV__) {
+    console.log('API Request:', {
+      method: config.method,
+      url: `${config.baseURL}${config.url}`,
+      params: config.params,
+    });
+  }
+
   return config;
 });
 
@@ -61,6 +71,15 @@ apiClient.interceptors.response.use(
       console.error('API No Response:', error.request);
     } else {
       console.error('API Error:', error.message);
+    }
+
+    if (__DEV__) {
+      console.error('API Request Info:', {
+        method: originalRequest?.method,
+        url: originalRequest?.url,
+        baseURL: originalRequest?.baseURL,
+        params: originalRequest?.params,
+      });
     }
 
     if (error.response?.status === 401 && !originalRequest._retry) {
@@ -224,7 +243,7 @@ export const bookingsApi = {
     apiClient.get(`/bookings/${bookingId}`),
   
   cancelBooking: (bookingId: string) =>
-    apiClient.delete(`/bookings/${bookingId}`),
+    apiClient.put(`/bookings/${bookingId}/cancel`),
   
   initiatePayment: (paymentData: any) =>
     apiClient.post('/payments/initiate', paymentData),

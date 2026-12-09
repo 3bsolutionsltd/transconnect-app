@@ -11,7 +11,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { format, isSameDay } from 'date-fns';
 import { useQuery } from '@tanstack/react-query';
-import { bookingsApi } from '../../services/api';
+import { bookingsApi, routesApi, API_BASE_URL } from '../../services/api';
 import { offlineStorage } from '../../services/offlineStorage';
 import { useAuth } from '../../contexts/AuthContext';
 
@@ -19,6 +19,50 @@ export default function RouteDetailsScreen({ route, navigation }: any) {
   const { route: routeData, passengers, searchParams, tripContext } = route.params || {};
   const { user } = useAuth();
   const [hasDuplicateBooking, setHasDuplicateBooking] = useState(false);
+
+  const { data: freshRouteData } = useQuery<any, Error>({
+    queryKey: ['route-details', routeData?.id, searchParams?.date],
+    queryFn: async () => {
+      if (!routeData?.id) {
+        throw new Error('Missing route ID');
+      }
+
+      console.log('RouteDetailsScreen: fetching route details', {
+        apiBase: API_BASE_URL,
+        routeId: routeData.id,
+        travelDate: searchParams?.date,
+      });
+
+      try {
+        const response = await routesApi.getRouteDetails(routeData.id, searchParams.date);
+        console.log('RouteDetailsScreen: route details response status', response.status, {
+          url: response.config?.url,
+          params: response.config?.params,
+        });
+        const routePayload = response.data?.route || response.data;
+
+        if (routePayload) {
+          offlineStorage.saveRoutes([routePayload]).catch(err =>
+            console.log('Failed to cache route details:', err)
+          );
+        }
+
+        return routePayload;
+      } catch (error: any) {
+        console.error('RouteDetailsScreen: fetch route details failed', {
+          routeId: routeData.id,
+          travelDate: searchParams?.date,
+          error: error?.response?.data || error?.message || error,
+        });
+        throw error;
+      }
+    },
+    enabled: !!routeData?.id,
+    staleTime: 0,
+    refetchOnMount: 'always',
+  });
+
+  const activeRouteData = freshRouteData || routeData;
 
   // Validate required data
   useEffect(() => {
@@ -46,13 +90,13 @@ export default function RouteDetailsScreen({ route, navigation }: any) {
     }
 
     // Validate critical fields exist
-    const hasOperatorInfo = routeData.operatorName || routeData.operator?.companyName;
-    if (!routeData.departureTime || !hasOperatorInfo) {
+    const hasOperatorInfo = activeRouteData.operatorName || activeRouteData.operator?.companyName;
+    if (!activeRouteData.departureTime || !hasOperatorInfo) {
       console.error('Invalid route data - missing critical fields:', {
-        hasDepartureTime: !!routeData.departureTime,
-        hasOperatorName: !!routeData.operatorName,
-        hasOperatorCompanyName: !!routeData.operator?.companyName,
-        routeData
+        hasDepartureTime: !!activeRouteData.departureTime,
+        hasOperatorName: !!activeRouteData.operatorName,
+        hasOperatorCompanyName: !!activeRouteData.operator?.companyName,
+        activeRouteData
       });
       Alert.alert(
         'Error',
@@ -197,22 +241,22 @@ export default function RouteDetailsScreen({ route, navigation }: any) {
 
   const proceedToSeatSelection = () => {
     navigation.navigate('SeatSelection', {
-      route: routeData,
+      route: activeRouteData,
       passengers,
       searchParams,
       tripContext,
     });
   };
 
-  const totalPrice = (routeData.price || 0) * passengers;
+  const totalPrice = (activeRouteData.price || 0) * passengers;
   
   // Safe accessors with fallbacks
-  const operatorName = routeData.operatorName || routeData.operator?.companyName || 'Unknown Operator';
-  const busType = routeData.busType || routeData.bus?.model || 'Standard Bus';
-  const departureTime = routeData.departureTime || 'TBD';
-  const arrivalTime = routeData.arrivalTime || 'TBD';
-  const duration = routeData.duration || 'N/A';
-  const availableSeats = routeData.availableSeats ?? routeData.bus?.capacity ?? 0;
+  const operatorName = activeRouteData.operatorName || activeRouteData.operator?.companyName || 'Unknown Operator';
+  const busType = activeRouteData.busType || activeRouteData.bus?.model || 'Standard Bus';
+  const departureTime = activeRouteData.departureTime || 'TBD';
+  const arrivalTime = activeRouteData.arrivalTime || 'TBD';
+  const duration = activeRouteData.duration || 'N/A';
+  const availableSeats = activeRouteData.availableSeats ?? activeRouteData.bus?.capacity ?? 0;
 
   return (
     <SafeAreaView style={styles.container}>

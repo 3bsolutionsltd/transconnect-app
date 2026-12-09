@@ -1,6 +1,7 @@
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { randomUUID } from 'crypto';
 import app, { prisma } from './test-app';
 import { PaymentGatewayFactory } from '../services/payment-gateway.factory';
 
@@ -44,58 +45,71 @@ jest.mock('../services/airtel.service', () => ({
 }));
 
 describe('Payment Integration Tests', () => {
+  const testRunId = randomUUID();
+  const phoneSuffix = parseInt(testRunId.slice(0, 8), 16).toString().padStart(9, '0').slice(-9);
+  const operatorPhone = `256${phoneSuffix}`;
+  const passengerPhone = `257${phoneSuffix}`;
+  const futureTravelDate = (daysFromToday: number) => {
+    const date = new Date();
+    date.setDate(date.getDate() + daysFromToday);
+    return date;
+  };
   let authToken: string;
   let userId: string;
   let bookingId: string;
+  let operatorUserId: string;
+  let operatorId: string;
+  let busId: string;
+  let routeId: string;
 
   beforeAll(async () => {
-    // Create test user and login
     const hashedPassword = await bcrypt.hash('password123', 10);
     const user = await prisma.user.create({
       data: {
-        email: 'payment.test@example.com',
+        email: `payment.${testRunId}@example.test`,
         password: hashedPassword,
         firstName: 'Payment',
         lastName: 'Tester',
-        phone: '256701234567',
+        phone: passengerPhone,
         role: 'PASSENGER',
         verified: true
       }
     });
     userId = user.id;
 
-    // Mock login to get token
     authToken = jwt.sign({ userId: user.id }, process.env.JWT_SECRET || 'test-secret', { expiresIn: '1h' });
 
-    // Create test operator and route
     const operatorHashedPassword = await bcrypt.hash('operator123', 10);
     const operator = await prisma.operator.create({
       data: {
         companyName: 'Test Bus Company',
-        license: 'TEST-001',
+        license: `TEST-${testRunId}`,
         approved: true,
         user: {
           create: {
-            email: 'operator@test.com',
+            email: `operator.${testRunId}@example.test`,
             password: operatorHashedPassword,
             firstName: 'Test',
             lastName: 'Operator',
-            phone: '256702345678',
+            phone: operatorPhone,
             role: 'OPERATOR',
             verified: true
           }
         }
       }
     });
+    operatorId = operator.id;
+    operatorUserId = operator.userId;
 
     const bus = await prisma.bus.create({
       data: {
-        plateNumber: 'UBE 123A',
+        plateNumber: `UBE ${testRunId.slice(0, 8)}`,
         model: 'Toyota Hiace',
         capacity: 14,
         operatorId: operator.id
       }
     });
+    busId = bus.id;
 
     const route = await prisma.route.create({
       data: {
@@ -109,14 +123,14 @@ describe('Payment Integration Tests', () => {
         busId: bus.id
       }
     });
+    routeId = route.id;
 
-    // Create test booking
     const booking = await prisma.booking.create({
       data: {
-        userId: userId,
-        routeId: route.id,
+        userId,
+        routeId,
         seatNumber: 'A1',
-        travelDate: new Date('2025-12-01'),
+        travelDate: futureTravelDate(1),
         qrCode: 'QR123456789',
         totalAmount: 15000,
         status: 'PENDING'
@@ -126,11 +140,26 @@ describe('Payment Integration Tests', () => {
   });
 
   afterAll(async () => {
-    // Cleanup test data
-    await prisma.payment.deleteMany({ where: { userId } });
-    await prisma.booking.deleteMany({ where: { userId } });
-    await prisma.user.deleteMany({ where: { email: { contains: 'test' } } });
-    await prisma.$disconnect();
+    try {
+      if (userId) {
+        const payments = await prisma.payment.findMany({
+          where: { userId },
+          select: { id: true },
+        });
+        if (payments.length > 0) {
+          await prisma.payment.deleteMany({ where: { id: { in: payments.map(({ id }) => id) } } });
+        }
+        await prisma.booking.deleteMany({ where: { userId } });
+        await prisma.bookingOrder.deleteMany({ where: { userId } });
+        await prisma.user.deleteMany({ where: { id: userId } });
+      }
+      if (routeId) await prisma.route.deleteMany({ where: { id: routeId } });
+      if (busId) await prisma.bus.deleteMany({ where: { id: busId } });
+      if (operatorId) await prisma.operator.deleteMany({ where: { id: operatorId } });
+      if (operatorUserId) await prisma.user.deleteMany({ where: { id: operatorUserId } });
+    } finally {
+      await prisma.$disconnect();
+    }
   });
 
   describe('GET /api/payments/methods', () => {
@@ -226,13 +255,13 @@ describe('Payment Integration Tests', () => {
 
     it('should initiate cash payment for second booking', async () => {
       // Create another booking for this test
-      const route = await prisma.route.findFirst();
+      const route = { id: routeId };
       const booking = await prisma.booking.create({
         data: {
           userId: userId,
           routeId: route!.id,
           seatNumber: 'A2',
-          travelDate: new Date('2025-12-02'),
+          travelDate: futureTravelDate(2),
           qrCode: 'QR123456790',
           totalAmount: 15000,
           status: 'PENDING'
@@ -254,10 +283,10 @@ describe('Payment Integration Tests', () => {
     });
 
     it('should combine complete return orders with a standalone booking', async () => {
-      const route = await prisma.route.findFirst();
+      const route = { id: routeId };
       const returnOrders = await Promise.all(['B1', 'B2'].map(async (seatNumber, index) => {
-        const outboundDate = new Date(`2025-12-0${index * 2 + 6}`);
-        const returnDate = new Date(`2025-12-0${index * 2 + 7}`);
+        const outboundDate = futureTravelDate(10 + index * 2);
+        const returnDate = futureTravelDate(11 + index * 2);
         const order = await prisma.bookingOrder.create({
           data: {
             userId,
@@ -300,7 +329,7 @@ describe('Payment Integration Tests', () => {
           userId,
           routeId: route!.id,
           seatNumber: 'B3',
-          travelDate: new Date('2025-12-10'),
+          travelDate: futureTravelDate(14),
           totalAmount: 15000,
           qrCode: 'QR-B3-STANDALONE',
           status: 'PENDING',
@@ -344,6 +373,7 @@ describe('Payment Integration Tests', () => {
         where: { id: response.body.paymentId },
         include: { bookingOrders: true },
       });
+      expect(payment?.amount).toBe(quote.body.totalAmount);
       expect(payment?.bookingOrderId).toBeNull();
       expect(payment?.bookingOrders.map((link) => link.bookingOrderId)).toEqual(
         expect.arrayContaining(returnOrders.map(({ order }) => order.id))
@@ -360,7 +390,7 @@ describe('Payment Integration Tests', () => {
     });
 
     it('should reject a selection missing tickets from an existing order', async () => {
-      const route = await prisma.route.findFirst();
+      const route = { id: routeId };
       const order = await prisma.bookingOrder.create({
         data: {
           userId,
@@ -376,7 +406,7 @@ describe('Payment Integration Tests', () => {
               bookingOrderId: order.id,
               seatNumber,
               legType: index === 0 ? 'OUTBOUND' : 'RETURN',
-              travelDate: new Date(`2025-12-1${index}`),
+              travelDate: futureTravelDate(15 + index),
               totalAmount: 15000,
               qrCode: `QR-${seatNumber}`,
               status: 'PENDING',
@@ -396,13 +426,13 @@ describe('Payment Integration Tests', () => {
 
     it('should initiate cash payment', async () => {
       // Create another booking for this test
-      const route = await prisma.route.findFirst();
+      const route = { id: routeId };
       const booking = await prisma.booking.create({
         data: {
           userId: userId,
           routeId: route!.id,
           seatNumber: 'A3',
-          travelDate: new Date('2025-12-03'),
+          travelDate: futureTravelDate(3),
           qrCode: 'QR123456791',
           totalAmount: 15000,
           status: 'PENDING'
@@ -436,28 +466,29 @@ describe('Payment Integration Tests', () => {
       expect(response.body).toHaveProperty('error', 'Booking not found');
     });
 
-    it('should reject duplicate payment', async () => {
-      // Try to create another payment for the same booking (bookingId already has a payment)
+    it('should reuse the existing pending payment when retrying', async () => {
+      const existingPayment = await prisma.payment.findUnique({ where: { bookingId } });
       const response = await request(app)
         .post('/api/payments/initiate')
         .set('Authorization', `Bearer ${authToken}`)
         .send({
-          bookingId: bookingId,
+          bookingId,
           method: 'CASH'
         })
-        .expect(400);
+        .expect(200);
 
-      expect(response.body).toHaveProperty('error', 'Payment already initiated for this booking');
+      expect(response.body.paymentId).toBe(existingPayment?.id);
+      expect(response.body.status).toBe('PENDING');
     });
 
     it('should reject unsupported payment method (MTN/Airtel disabled)', async () => {
-      const route = await prisma.route.findFirst();
+      const route = { id: routeId };
       const booking = await prisma.booking.create({
         data: {
           userId: userId,
           routeId: route!.id,
           seatNumber: 'A4',
-          travelDate: new Date('2025-12-04'),
+          travelDate: futureTravelDate(4),
           qrCode: 'QR123456792',
           totalAmount: 15000,
           status: 'PENDING'
@@ -483,13 +514,13 @@ describe('Payment Integration Tests', () => {
 
     beforeAll(async () => {
       // Create a fresh booking for status tests (bookingId already has a payment from initiate tests)
-      const route = await prisma.route.findFirst();
+      const route = { id: routeId };
       const statusBooking = await prisma.booking.create({
         data: {
           userId,
           routeId: route!.id,
           seatNumber: 'A5',
-          travelDate: new Date('2025-12-05'),
+          travelDate: futureTravelDate(5),
           qrCode: 'QR-STATUS-001',
           totalAmount: 15000,
           status: 'PENDING'
@@ -538,13 +569,13 @@ describe('Payment Integration Tests', () => {
 
     beforeAll(async () => {
       // Create a fresh booking for webhook testing (bookingId already has a payment from initiate tests)
-      const route = await prisma.route.findFirst();
+      const route = { id: routeId };
       const webhookBooking = await prisma.booking.create({
         data: {
           userId,
           routeId: route!.id,
           seatNumber: 'A10',
-          travelDate: new Date('2025-12-10'),
+          travelDate: futureTravelDate(10),
           qrCode: 'QR-WEBHOOK-001',
           totalAmount: 15000,
           status: 'PENDING'
@@ -590,13 +621,13 @@ describe('Payment Integration Tests', () => {
 
     it('should process Airtel webhook', async () => {
       // Create a fresh booking + payment for Airtel webhook test
-      const route = await prisma.route.findFirst();
+      const route = { id: routeId };
       const airtelBooking = await prisma.booking.create({
         data: {
           userId,
           routeId: route!.id,
           seatNumber: 'A11',
-          travelDate: new Date('2025-12-11'),
+          travelDate: futureTravelDate(11),
           qrCode: 'QR-WEBHOOK-002',
           totalAmount: 15000,
           status: 'PENDING'

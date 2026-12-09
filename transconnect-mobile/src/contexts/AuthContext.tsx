@@ -103,7 +103,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (credentials: LoginCredentials) => {
     try {
-      setIsLoading(true);
       console.log('Attempting login with:', { email: credentials.email });
       
       const response = await authApi.login(credentials);
@@ -115,48 +114,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       console.log('✅ Login successful');
     } catch (error: any) {
       console.error('❌ Login error:', error.response?.data || error.message);
-      
-      // Demo mode fallback for testing - activate on network errors, 404, or 401
-      const shouldUseDemoMode = 
-        error.message?.includes('Network') || 
-        error.response?.status === 404 ||
-        error.response?.status === 401 ||
-        !error.response;
-      
-      if (shouldUseDemoMode) {
-        console.log('⚠️ API unavailable or credentials not found, using DEMO MODE');
-        
-        // Demo user credentials
-        const demoUsers = [
-          { email: 'test@example.com', password: 'testpass123', id: 'demo-1', firstName: 'Test', lastName: 'User', phone: '+256701234567', role: 'PASSENGER' },
-          { email: 'test@test.com', password: 'test123', id: 'demo-2', firstName: 'Demo', lastName: 'User', phone: '+256702345678', role: 'PASSENGER' },
-          { email: 'admin@transconnect.ug', password: 'admin123', id: 'demo-3', firstName: 'Admin', lastName: 'User', phone: '+256703456789', role: 'ADMIN' },
-        ];
-        
-        const demoUser = demoUsers.find(u => u.email === credentials.email && u.password === credentials.password);
-        
-        if (demoUser) {
-          const { password, ...userData } = demoUser;
-          const demoToken = 'demo-token-' + Date.now();
-
-          await setAuthSession({ user: userData as User, token: demoToken });
-          console.log('✅ Demo mode login successful for:', demoUser.email);
-          return;
-        } else {
-          console.log('❌ Credentials not found in demo users. Please use test credentials.');
-          throw new Error('Invalid demo credentials. Please use: test@example.com / testpass123 or test@test.com / test123');
-        }
-      }
-      
       throw error;
-    } finally {
-      setIsLoading(false);
     }
   };
 
   const register = async (userData: RegisterData): Promise<{ verificationRequired: boolean; email?: string }> => {
     try {
-      setIsLoading(true);
       const response = await authApi.register(userData);
       const {
         user: newUser,
@@ -177,8 +140,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { verificationRequired: false };
     } catch (error) {
       throw error;
-    } finally {
-      setIsLoading(false);
     }
   };
 

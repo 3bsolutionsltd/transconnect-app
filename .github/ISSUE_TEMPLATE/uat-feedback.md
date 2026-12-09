@@ -1,7 +1,7 @@
 Focus your testing on service classes (e.g., Standard and VIP):
 
 - Set up a route: In the operator/admin route form, create a route with at least two classes, different fares, and non-overlapping seat assignments. Try assigning a seat twice or leaving one unassigned; the form should reject it.
- Observation: Working well, only issue is that the route setup allows
+ Observation: Working well
 Check search results: Before opening route details, confirm each route card shows its configured ticket classes and the fare for the searched journey.
 Check seat selection: On web and mobile, confirm seats show their class, and that available seats reflect the travel date you choose. Before payment, the selected-ticket summary should clearly show each seat's ticket class and fare.
  
@@ -23,3 +23,9 @@ Check an intermediate-stop fare, if available: The current rule scales the class
 # Return Roues Issues
 - Testing in web, its quite easy to miss the return date. Since its new, lets make it hard to miss
 - When one selects a return trip but has the system dosn't have a return route, the workflow stops there. What's the best workflow to implement here?
+
+# Some Observations that need discussion and a solution
+- Sometimes PesaPAl payments still shows pending when they were paid. How can we resolve that?
+- WE need more improvements on managing bookings. There are lots of gaps for instance closing old bookings, taking more action say, a passenger started booking but he didn't finish. Want to be able to do more inside there. Can we look at the options e.g whatsap them, follow-up etc
+- We also have a scenarior where people book and pay and then call operators before we get in touch with them and sometimes depending on who they call, the operators can tell them we're fraud. How can we mitigate that?
+- We need to elaborate to the individuals because sometimes people make payments and don't pay and go to park expecting their seats to be available for payments when the operators are not aware.

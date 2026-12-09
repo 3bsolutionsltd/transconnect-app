@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { authenticateToken } from '../middleware/auth';
+import { getBookingTicketValidationError } from '../services/booking-ticket-validation.service';
 import QRCode from 'qrcode';
 
 const router = Router();
@@ -151,6 +152,15 @@ router.post('/validate', async (req: Request, res: Response) => {
             email: true
           }
         },
+        payment: {
+          select: { status: true }
+        },
+        bookingOrder: {
+          select: {
+            paymentStatus: true,
+            reservationStatus: true
+          }
+        },
         verification: true
       }
     });
@@ -174,11 +184,11 @@ router.post('/validate', async (req: Request, res: Response) => {
       }
     }
 
-    // Check booking status
-    if (booking.status !== 'CONFIRMED' && booking.status !== 'PENDING') {
+    const ticketValidationError = getBookingTicketValidationError(booking);
+    if (ticketValidationError) {
       return res.status(400).json({ 
         valid: false, 
-        error: `Booking status is ${booking.status}` 
+        error: ticketValidationError
       });
     }
 
@@ -193,10 +203,14 @@ router.post('/validate', async (req: Request, res: Response) => {
         },
         bookingDetails: {
           passengerName: `${booking.user.firstName} ${booking.user.lastName}`,
+          bookingReference: booking.id,
           route: `${booking.route.origin} → ${booking.route.destination}`,
           seatNumber: booking.seatNumber,
           travelDate: booking.travelDate,
-          busPlate: booking.route.bus.plateNumber
+          busPlate: booking.route.bus.plateNumber,
+          operator: booking.route.operator.companyName,
+          bookingStatus: booking.status,
+          paymentStatus: 'COMPLETED'
         }
       });
     }
@@ -215,11 +229,14 @@ router.post('/validate', async (req: Request, res: Response) => {
       alreadyScanned: false,
       bookingDetails: {
         passengerName: `${booking.user.firstName} ${booking.user.lastName}`,
+        bookingReference: booking.id,
         route: `${booking.route.origin} → ${booking.route.destination}`,
         seatNumber: booking.seatNumber,
         travelDate: booking.travelDate,
         busPlate: booking.route.bus.plateNumber,
-        operator: booking.route.operator.companyName
+        operator: booking.route.operator.companyName,
+        bookingStatus: booking.status,
+        paymentStatus: 'COMPLETED'
       }
     });
   } catch (error) {

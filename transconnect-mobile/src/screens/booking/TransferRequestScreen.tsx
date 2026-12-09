@@ -323,7 +323,7 @@ export default function TransferRequestScreen({ route, navigation }: any) {
           onPress={handleSubmit}
           disabled={!canSubmit}
         >
-          {transferMutation.isPending ? (
+          {transferMutation.status === 'pending' ? (
             <ActivityIndicator color="#FFF" />
           ) : (
             <>

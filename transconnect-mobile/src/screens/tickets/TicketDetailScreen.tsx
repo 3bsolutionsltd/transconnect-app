@@ -7,33 +7,53 @@ import {
   ScrollView,
   Share,
   Alert,
+  ActivityIndicator,
   Platform,
   Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query';
 import QRCode from 'react-native-qrcode-svg';
 import { format } from 'date-fns';
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 import ViewShot from 'react-native-view-shot';
-import { customerCommunicationsApi } from '../../services/api';
+import { bookingsApi, customerCommunicationsApi, routesApi, API_BASE_URL } from '../../services/api';
 import {
   DEFAULT_TICKET_INSTRUCTIONS,
   openWhatsAppSupport,
   type CustomerCommunicationInfo,
 } from '../../services/customerCommunications';
+import { canCancelBooking, canRequestTransfer } from '../../utils/bookingUtils';
 
 export default function TicketDetailScreen({ route, navigation }: any) {
   const { booking } = route.params;
   const [supportInfo, setSupportInfo] = React.useState<CustomerCommunicationInfo | null>(null);
   const viewShotRef = useRef<ViewShot>(null);
   const isBookingConfirmed = booking.status === 'CONFIRMED' || booking.status === 'COMPLETED';
-  const paymentMethod = booking.payment?.method || booking.bookingOrder?.payment?.method;
-  const paymentStatus = booking.payment?.status
-    || booking.bookingOrder?.payment?.status
-    || booking.bookingOrder?.paymentStatus;
+  const linkedPayment = booking.bookingOrder?.payment
+    || booking.bookingOrder?.payments?.find(
+      (link: { payment: { status: string } }) => link.payment.status === 'COMPLETED',
+    )?.payment;
+  const paymentMethod = booking.payment?.method || linkedPayment?.method;
+  const paymentStatus = booking.bookingOrder?.paymentStatus || booking.payment?.status || linkedPayment?.status;
   const isPaymentCompleted = paymentStatus === 'COMPLETED';
+  const isTicketConfirmed = isBookingConfirmed && isPaymentCompleted;
+  const paymentReference = isTicketConfirmed
+    ? linkedPayment?.transactionId || linkedPayment?.reference || booking.payment?.transactionId || booking.payment?.reference
+    : null;
+  const paymentStatusMessage = isTicketConfirmed
+    ? supportInfo?.paymentConfirmedMessage
+    : booking.status === 'EXPIRED'
+      ? supportInfo?.paymentExpiredMessage
+      : paymentStatus === 'FAILED'
+        ? supportInfo?.paymentFailedMessage
+        : paymentStatus === 'PROCESSING'
+          ? supportInfo?.paymentProcessingMessage
+          : paymentMethod === 'CASH'
+            ? supportInfo?.cashPaymentMessage
+            : supportInfo?.paymentPendingMessage;
 
   React.useEffect(() => {
     const operatorId = booking.route?.operatorId || booking.route?.operator?.id || booking.operatorId;
@@ -41,6 +61,71 @@ export default function TicketDetailScreen({ route, navigation }: any) {
       .then((response) => setSupportInfo(response.data))
       .catch((error) => console.error('Unable to load ticket instructions:', error));
   }, [booking]);
+  const queryClient = useQueryClient();
+
+  const { data: freshRoute } = useQuery<any, Error>({
+    queryKey: ['route-details', booking?.routeId, booking?.travelDate],
+    queryFn: async () => {
+      if (!booking?.routeId) {
+        throw new Error('Missing route ID');
+      }
+      console.log('TicketDetailScreen: fetching route details', {
+        apiBase: API_BASE_URL,
+        routeId: booking.routeId,
+        travelDate: booking.travelDate,
+      });
+      try {
+        const response = await routesApi.getRouteDetails(booking.routeId, booking.travelDate);
+        console.log('TicketDetailScreen: route details response status', response.status, {
+          url: response.config?.url,
+          params: response.config?.params,
+        });
+        return response.data?.route || response.data;
+      } catch (error: any) {
+        console.error('TicketDetailScreen: fetch route details failed', {
+          routeId: booking.routeId,
+          travelDate: booking.travelDate,
+          error: error?.response?.data || error?.message || error,
+        });
+        throw error;
+      }
+    },
+    enabled: !!booking?.routeId && !!booking?.travelDate,
+    staleTime: 0,
+    refetchOnMount: 'always',
+  });
+
+  const activeRoute = freshRoute || booking.route || {};
+
+  const cancelMutation = useMutation({
+    mutationFn: () => bookingsApi.cancelBooking(booking.id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['my-bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['my-transfers'] });
+      Alert.alert('Booking Cancelled', 'Your booking has been cancelled successfully.', [
+        { text: 'OK', onPress: () => navigation.navigate('Bookings') },
+      ]);
+    },
+    onError: (error: any) => {
+      const message = error?.response?.data?.message || error?.response?.data?.error || 'Failed to cancel booking. Please try again.';
+      Alert.alert('Error', message);
+    },
+  });
+
+  const handleCancel = () => {
+    Alert.alert(
+      'Cancel Booking',
+      `Are you sure you want to cancel booking #${booking.id.slice(0, 8)}?`,
+      [
+        { text: 'No', style: 'cancel' },
+        { text: 'Yes, Cancel', style: 'destructive', onPress: () => cancelMutation.mutate() },
+      ]
+    );
+  };
+
+  const handleRequestTransfer = () => {
+    navigation.navigate('TransferRequest', { booking });
+  };
 
   const getStatusColor = (status: string) => {
     switch (status.toUpperCase()) {
@@ -63,12 +148,12 @@ export default function TicketDetailScreen({ route, navigation }: any) {
     try {
       const message = `TransConnect Ticket
 Passenger: ${[booking.passengerFirstName || booking.user?.firstName, booking.passengerLastName || booking.user?.lastName].filter(Boolean).join(' ') || 'Passenger'}
-Booking ID: ${booking.id.slice(0, 8)}
+Booking reference: ${booking.id}
 Route: ${booking.route?.origin || booking.boardingStop} → ${booking.route?.destination || booking.alightingStop}
 Date: ${format(new Date(booking.travelDate), 'MMM dd, yyyy')}
 Time: ${booking.route?.departureTime || 'TBA'}
 Amount: UGX ${(booking.totalAmount || 0).toLocaleString()}
-${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''}Status: ${getStatusText(booking.status)}`;
+${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''}Payment: ${isTicketConfirmed ? 'PAID · CONFIRMED' : paymentStatus || 'NOT CONFIRMED'}`;
 
       await Share.share({
         message,
@@ -170,29 +255,38 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
           <View style={styles.ticketCard}>
             <View style={styles.ticketHeader}>
               <Text style={styles.ticketTitle}>
-                {isBookingConfirmed ? 'Your Ticket' : 'Booking Reservation'}
+                {isTicketConfirmed ? 'Your Ticket' : 'Booking Reservation'}
               </Text>
               <View style={[
                 styles.statusBadge,
-                { backgroundColor: getStatusColor(booking.status) }
+                { backgroundColor: isTicketConfirmed ? getStatusColor('CONFIRMED') : getStatusColor(booking.status) }
               ]}>
                 <Text style={styles.statusText}>
-                  {getStatusText(booking.status)}
+                  {isTicketConfirmed
+                    ? 'PAID · CONFIRMED'
+                    : booking.status === 'CONFIRMED'
+                      ? 'PAYMENT NOT VERIFIED'
+                      : getStatusText(booking.status)}
                 </Text>
               </View>
             </View>
+            <Text style={styles.issuerText}>Issued by TransConnect</Text>
 
             <View style={styles.qrContainer}>
-              <QRCode
-                value={qrData}
-                size={200}
-                backgroundColor="#FFFFFF"
-                color="#000000"
-              />
-              <Text style={styles.ticketNumber}>#{booking.id.slice(0, 8).toUpperCase()}</Text>
-              {!isBookingConfirmed && (
+              {isTicketConfirmed ? (
+                <QRCode
+                  value={qrData}
+                  size={200}
+                  backgroundColor="#FFFFFF"
+                  color="#000000"
+                />
+              ) : null}
+              <Text style={styles.ticketNumber}>{booking.id}</Text>
+              {!isTicketConfirmed && (
                 <Text style={styles.instructionsText}>
-                  Payment is pending. This reservation code is not valid for boarding yet.
+                  {booking.status === 'EXPIRED'
+                    ? 'This booking has expired and is not valid for boarding.'
+                    : 'This reservation is not valid for boarding. Your QR ticket will be available after payment is confirmed.'}
                 </Text>
               )}
             </View>
@@ -200,10 +294,10 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
           <View style={styles.ticketDetails}>
             <View style={styles.routeHeader}>
               <Text style={styles.routeText}>
-                {booking.route?.origin || booking.boardingStop} → {booking.route?.destination || booking.alightingStop}
+                {activeRoute.origin || booking.boardingStop} → {activeRoute.destination || booking.alightingStop}
               </Text>
               <Text style={styles.operatorText}>
-                {booking.route?.operator?.companyName || 'TransConnect'}
+                {activeRoute.operator?.companyName || activeRoute.operatorName || 'TransConnect'}
               </Text>
             </View>
 
@@ -222,7 +316,7 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
                 <Ionicons name="time-outline" size={20} color="#6B7280" />
                 <View style={styles.detailContent}>
                   <Text style={styles.detailLabel}>Departure Time</Text>
-                  <Text style={styles.detailValue}>{booking.route?.departureTime || 'TBA'}</Text>
+                  <Text style={styles.detailValue}>{activeRoute.departureTime || 'TBA'}</Text>
                 </View>
               </View>
 
@@ -290,20 +384,56 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
               <View style={styles.detailItem}>
                 <Ionicons name="information-circle-outline" size={20} color="#6B7280" />
                 <View style={styles.detailContent}>
-                  <Text style={styles.detailLabel}>Booking ID</Text>
-                  <Text style={styles.detailValue}>{booking.id.slice(0, 16)}...</Text>
+                  <Text style={styles.detailLabel}>Payment status</Text>
+                  <Text style={styles.detailValue}>
+                    {isTicketConfirmed ? 'PAID · CONFIRMED' : paymentStatus || 'NOT CONFIRMED'}
+                  </Text>
+                </View>
+              </View>
+
+              {paymentReference ? (
+                <View style={styles.detailItem}>
+                  <Ionicons name="receipt-outline" size={20} color="#6B7280" />
+                  <View style={styles.detailContent}>
+                    <Text style={styles.detailLabel}>Payment reference</Text>
+                    <Text style={styles.detailValue}>{paymentReference}</Text>
+                  </View>
+                </View>
+              ) : null}
+
+              <View style={styles.detailItem}>
+                <Ionicons name="information-circle-outline" size={20} color="#6B7280" />
+                <View style={styles.detailContent}>
+                  <Text style={styles.detailLabel}>Booking reference</Text>
+                  <Text style={styles.detailValue}>{booking.id}</Text>
                 </View>
               </View>
             </View>
           </View>
 
-          {booking.status === 'PENDING' && (
+          {!isTicketConfirmed && booking.status !== 'CANCELLED' && (
             <View style={[styles.instructions, { backgroundColor: '#FEF3C7' }]}>
-              <Text style={[styles.instructionsTitle, { color: '#92400E' }]}>⏳ Payment Pending</Text>
+              <Text style={[styles.instructionsTitle, { color: '#92400E' }]}>
+                {booking.status === 'EXPIRED' ? 'Reservation Expired' : paymentStatus === 'FAILED' ? 'Payment Failed' : 'Payment Not Confirmed'}
+              </Text>
               <Text style={[styles.instructionsText, { color: '#92400E' }]}>
-                {booking.paymentMethod === 'CASH'
-                  ? "Please pay at the operator's office or designated payment point. Your booking will be confirmed once the operator verifies payment."
-                  : 'Your payment is being verified. Your booking will be confirmed once the payment provider confirms it.'}
+                {paymentStatusMessage || 'This reservation is not valid for boarding until payment is confirmed.'}
+              </Text>
+            </View>
+          )}
+
+          {isTicketConfirmed && paymentStatusMessage ? (
+            <View style={styles.instructions}>
+              <Text style={styles.instructionsTitle}>Payment confirmed</Text>
+              <Text style={styles.instructionsText}>{paymentStatusMessage}</Text>
+            </View>
+          ) : null}
+
+          {booking.status !== 'CANCELLED' && (
+            <View style={styles.instructions}>
+              <Text style={styles.instructionsTitle}>Operator verification</Text>
+              <Text style={styles.instructionsText}>
+                Operators should scan this QR code or check the booking reference in the operator portal. Only PAID · CONFIRMED tickets are valid for boarding. Contact TransConnect support if details do not match.
               </Text>
             </View>
           )}
@@ -341,6 +471,31 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
               <Ionicons name="download-outline" size={20} color="#10B981" />
               <Text style={styles.downloadButtonText}>Download</Text>
             </TouchableOpacity>
+          </View>
+
+          <View style={styles.secondaryActionButtons}>
+            {canRequestTransfer(booking) && (
+              <TouchableOpacity style={styles.secondaryButton} onPress={handleRequestTransfer}>
+                <Ionicons name="swap-horizontal-outline" size={20} color="#FFFFFF" />
+                <Text style={styles.secondaryButtonText}>Request Date Change</Text>
+              </TouchableOpacity>
+            )}
+            {canCancelBooking(booking) && (
+              <TouchableOpacity
+                style={[styles.secondaryButton, styles.cancelActionButton]}
+                onPress={handleCancel}
+                disabled={cancelMutation.status === 'pending'}
+              >
+                {cancelMutation.status === 'pending' ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <>
+                    <Ionicons name="trash-outline" size={20} color="#FFFFFF" />
+                    <Text style={styles.secondaryButtonText}>Cancel Booking</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
@@ -416,6 +571,13 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: 'bold',
     color: '#1F2937',
+  },
+  issuerText: {
+    marginTop: -12,
+    marginBottom: 16,
+    textAlign: 'center',
+    fontSize: 12,
+    color: '#6B7280',
   },
   statusBadge: {
     paddingHorizontal: 12,
@@ -512,6 +674,29 @@ const styles = StyleSheet.create({
   actionButtons: {
     flexDirection: 'row',
     justifyContent: 'space-around',
+  },
+  secondaryActionButtons: {
+    marginTop: 16,
+    flexDirection: 'column',
+    gap: 12,
+  },
+  secondaryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#3B82F6',
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    borderRadius: 12,
+  },
+  cancelActionButton: {
+    backgroundColor: '#EF4444',
+  },
+  secondaryButtonText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '600',
+    marginLeft: 10,
   },
   shareButton: {
     flexDirection: 'row',

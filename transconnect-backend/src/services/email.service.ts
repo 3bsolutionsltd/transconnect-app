@@ -1,6 +1,6 @@
 import nodemailer from 'nodemailer';
 import { NotificationType } from '@prisma/client';
-import { DEFAULT_TICKET_INSTRUCTIONS } from './customer-communications';
+import { DEFAULT_COMMUNICATION_SETTINGS, DEFAULT_TICKET_INSTRUCTIONS } from './customer-communications';
 
 interface EmailConfig {
   host: string;
@@ -101,6 +101,7 @@ export class EmailService {
       supportEmail?: string;
       supportPhone?: string;
       supportHours?: string;
+      paymentMessage?: string;
       qrCode: string;
       paymentStatus?: string;
     }
@@ -125,6 +126,7 @@ export class EmailService {
       supportEmail?: string;
       supportPhone?: string;
       supportHours?: string;
+      paymentMessage?: string;
     }
   ): Promise<{ success: boolean; messageId?: string; error?: string }> {
     const subject = `Booking Received - Payment Pending - ${bookingData.bookingId}`;
@@ -136,10 +138,11 @@ export class EmailService {
     const supportEmail = bookingData.supportEmail || 'support@transconnect.app';
     const supportPhone = bookingData.supportPhone?.trim();
     const supportHours = bookingData.supportHours?.trim();
+    const paymentMessage = bookingData.paymentMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentPendingMessage;
     const html = `
       <h2>Booking received - payment pending</h2>
       <p>Dear ${bookingData.passengerName},</p>
-      <p>Your booking request has been received. Payment is still pending, so your ticket is not yet confirmed.</p>
+      <p>${this.escapeHtml(paymentMessage)}</p>
       <ul>
         <li><strong>Booking ID:</strong> ${bookingData.bookingId}</li>
         <li><strong>Route:</strong> ${bookingData.route}</li>
@@ -151,10 +154,9 @@ export class EmailService {
       <p><strong>Important travel instructions:</strong></p>
       <ul>${instructions.map((line) => `<li>${this.escapeHtml(line)}</li>`).join('')}</ul>
       ${pickupNotes ? `<p><strong>Operator pickup notes:</strong> ${this.escapeHtml(pickupNotes)}</p>` : ''}
-      <p>Complete payment to confirm your booking. If you selected cash, your booking will be confirmed after the operator records your payment.</p>
       <p>Need help? Contact ${this.escapeHtml(supportEmail)}${supportPhone ? ` or ${this.escapeHtml(supportPhone)}` : ''}${supportHours ? ` (${this.escapeHtml(supportHours)})` : ''}.</p>
     `;
-    const text = `Booking received - payment pending\n\nDear ${bookingData.passengerName},\n\nYour booking request has been received, but your ticket is not yet confirmed because payment is pending.\n\nBooking ID: ${bookingData.bookingId}\nRoute: ${bookingData.route}\nDate: ${bookingData.date}\nDeparture time: ${bookingData.time}\nSeat: ${bookingData.seatNumber}\nAmount due: UGX ${bookingData.amount.toLocaleString()}\n\nImportant travel instructions:\n${instructions.map((line) => `- ${line}`).join('\n')}${pickupNotes ? `\n\nOperator pickup notes:\n${pickupNotes}` : ''}\n\nComplete payment to confirm your booking. If you selected cash, confirmation will follow after the operator records your payment.\n\nNeed help? Contact ${supportEmail}${supportPhone ? ` or ${supportPhone}` : ''}${supportHours ? ` (${supportHours})` : ''}.`;
+    const text = `Booking received - payment pending\n\nDear ${bookingData.passengerName},\n\n${paymentMessage}\n\nBooking ID: ${bookingData.bookingId}\nRoute: ${bookingData.route}\nDate: ${bookingData.date}\nDeparture time: ${bookingData.time}\nSeat: ${bookingData.seatNumber}\nAmount due: UGX ${bookingData.amount.toLocaleString()}\n\nImportant travel instructions:\n${instructions.map((line) => `- ${line}`).join('\n')}${pickupNotes ? `\n\nOperator pickup notes:\n${pickupNotes}` : ''}\n\nNeed help? Contact ${supportEmail}${supportPhone ? ` or ${supportPhone}` : ''}${supportHours ? ` (${supportHours})` : ''}.`;
 
     return this.sendEmail(to, subject, html, text, bookingData.emailCcRecipients);
   }
@@ -172,6 +174,7 @@ export class EmailService {
       transactionId: string;
       date: string;
       emailCcRecipients?: string[];
+      paymentMessage?: string;
     }
   ): Promise<{ success: boolean; messageId?: string; error?: string }> {
     const template = this.getPaymentConfirmationTemplate(paymentData);
@@ -202,6 +205,7 @@ export class EmailService {
   private getBookingConfirmationTemplate(data: any): EmailTemplate {
     const subject = `Booking Confirmed - ${data.bookingId}`;
     const amountLabel = data.paymentStatus === 'COMPLETED' ? 'Amount Paid' : 'Amount Due';
+    const paymentMessage = data.paymentMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentConfirmedMessage;
     const instructions = (data.instructions || DEFAULT_TICKET_INSTRUCTIONS)
       .split(/\r?\n/)
       .map((line: string) => line.trim())
@@ -278,6 +282,7 @@ export class EmailService {
             
             <p><strong>Important Notes:</strong></p>
             <ul>${instructions.map((line: string) => `<li>${this.escapeHtml(line)}</li>`).join('')}</ul>
+            <p>${this.escapeHtml(paymentMessage)}</p>
             ${pickupNotes ? `<p><strong>Operator pickup notes:</strong> ${this.escapeHtml(pickupNotes)}</p>` : ''}
             
             <div class="footer">
@@ -310,6 +315,8 @@ Your QR Code: ${data.qrCode}
 Important Notes:
 ${instructions.map((line: string) => `- ${line}`).join('\n')}${pickupNotes ? `\n\nOperator pickup notes:\n${pickupNotes}` : ''}
 
+${paymentMessage}
+
 Thank you for choosing TransConnect!
 For support: ${supportEmail}${supportPhone ? ` or ${supportPhone}` : ''}${supportHours ? ` (${supportHours})` : ''}
     `;
@@ -322,6 +329,7 @@ For support: ${supportEmail}${supportPhone ? ` or ${supportPhone}` : ''}${suppor
    */
   private getPaymentConfirmationTemplate(data: any): EmailTemplate {
     const subject = `Payment Confirmed - ${data.transactionId}`;
+    const paymentMessage = data.paymentMessage || DEFAULT_COMMUNICATION_SETTINGS.paymentConfirmedMessage;
     
     const html = `
       <!DOCTYPE html>
@@ -350,6 +358,7 @@ For support: ${supportEmail}${supportPhone ? ` or ${supportPhone}` : ''}${suppor
             
             <p>Dear ${data.passengerName},</p>
             <p>We have received your payment for booking ${data.bookingId}.</p>
+            <p>${this.escapeHtml(paymentMessage)}</p>
             
             <div class="payment-details">
               <h3>Payment Details</h3>
@@ -396,6 +405,7 @@ Payment Details:
 - Date: ${data.date}
 
 Your booking ${data.bookingId} is now confirmed.
+${paymentMessage}
 
 Thank you for choosing TransConnect!
     `;

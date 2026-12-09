@@ -1,5 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // The legacy portal currently has repository-wide lint debt. CI runs
+  // `npm run lint` separately; builds must still validate TypeScript and output.
+  eslint: {
+    ignoreDuringBuilds: true,
+  },
   images: {
     // Use remotePatterns for more flexible domain matching
     remotePatterns: [

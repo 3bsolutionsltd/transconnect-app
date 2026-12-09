@@ -4,6 +4,10 @@ import { NotificationService } from '../../src/services/notification.service';
 describe('pending-payment booking notifications', () => {
   it('marks booking-received notifications as pending instead of confirmed', async () => {
     const service = Object.create(NotificationService.prototype) as NotificationService;
+    (service as any).telegramService = {
+      sendBookingNotification: jest.fn().mockResolvedValue(undefined),
+      sendPaymentNotification: jest.fn().mockResolvedValue(undefined),
+    };
     const sendNotification = jest.spyOn(service, 'sendNotification').mockResolvedValue({
       success: true,
       results: [],
@@ -13,6 +17,7 @@ describe('pending-payment booking notifications', () => {
       userId: 'user-1',
       bookingId: 'booking-1',
       passengerName: 'Test Passenger',
+      passengerPhone: '+256700000000',
       route: 'Kampala to Gulu',
       date: '10/08/2026',
       time: '09:00',
@@ -22,7 +27,7 @@ describe('pending-payment booking notifications', () => {
 
     expect(sendNotification).toHaveBeenCalledWith(expect.objectContaining({
       title: 'Booking Received - Payment Pending',
-      body: expect.stringContaining('Payment is pending'),
+      body: expect.stringContaining('Payment must be completed'),
       data: expect.objectContaining({
         bookingStatus: 'PENDING',
         paymentStatus: 'PENDING',
@@ -32,6 +37,10 @@ describe('pending-payment booking notifications', () => {
 
   it('keeps payment confirmation as the only notification that declares payment successful', async () => {
     const service = Object.create(NotificationService.prototype) as NotificationService;
+    (service as any).telegramService = {
+      sendBookingNotification: jest.fn().mockResolvedValue(undefined),
+      sendPaymentNotification: jest.fn().mockResolvedValue(undefined),
+    };
     const sendNotification = jest.spyOn(service, 'sendNotification').mockResolvedValue({
       success: true,
       results: [],
