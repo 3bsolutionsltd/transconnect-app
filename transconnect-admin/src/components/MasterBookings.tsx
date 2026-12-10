@@ -5,6 +5,7 @@ import {
   DollarSign, Clock, AlertCircle
 } from 'lucide-react';
 import { formatBookedAt } from '../utils/dateFormatting';
+import { getBookingPassengerName, getBookingPayment, getTicketAmount } from '../utils/bookingDisplay';
 
 const API_BASE_URL = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace(/\/api\/?$/, '') + '/api';
 
@@ -284,15 +285,15 @@ export default function MasterBookings() {
       ['ID', 'Passenger', 'Phone', 'Route', 'Travel Date', 'Booked At', 'Seat', 'Status', 'Payment', 'Amount', 'Operator'],
       ...bookings.map(b => [
         b.id,
-        `${b.user?.firstName} ${b.user?.lastName}`,
+        getBookingPassengerName(b),
         b.user?.phone || '',
         `${b.route?.origin} → ${b.route?.destination}`,
         new Date(b.travelDate).toLocaleDateString(),
         formatBookedAt(b.createdAt),
         b.seatNumber,
         b.status,
-        b.payment?.status || 'NO PAYMENT',
-        b.payment?.amount || b.totalAmount,
+        getBookingPayment(b)?.status || 'NO PAYMENT',
+        getTicketAmount(b),
         b.route?.operator?.companyName || '',
       ]),
     ];
@@ -564,7 +565,7 @@ export default function MasterBookings() {
                         {/* Passenger */}
                         <td className="px-4 py-3">
                           <div className="font-medium text-gray-900">
-                            {booking.user?.firstName} {booking.user?.lastName}
+                            {getBookingPassengerName(booking)}
                           </div>
                           <div className="text-xs text-gray-500">{booking.user?.phone}</div>
                         </td>
@@ -604,12 +605,12 @@ export default function MasterBookings() {
 
                         {/* Payment Status */}
                         <td className="px-4 py-3">
-                          {booking.payment ? (
+                          {getBookingPayment(booking) ? (
                             <div>
-                              <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${PAYMENT_COLORS[booking.payment.status] || 'bg-gray-100 text-gray-600'}`}>
-                                {booking.payment.status}
+                              <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${PAYMENT_COLORS[getBookingPayment(booking)?.status || ''] || 'bg-gray-100 text-gray-600'}`}>
+                                {getBookingPayment(booking)?.status}
                               </span>
-                              <div className="text-xs text-gray-400 mt-0.5">{booking.payment.method?.replace('_', ' ')}</div>
+                              <div className="text-xs text-gray-400 mt-0.5">{getBookingPayment(booking)?.method?.replace('_', ' ')}</div>
                             </div>
                           ) : (
                             <span className="text-xs text-gray-400">No payment</span>
@@ -618,7 +619,7 @@ export default function MasterBookings() {
 
                         {/* Amount */}
                         <td className="px-4 py-3 font-medium text-gray-900 whitespace-nowrap">
-                          UGX {(booking.payment?.amount || booking.totalAmount || 0).toLocaleString()}
+                          UGX {getTicketAmount(booking).toLocaleString()}
                         </td>
 
                         {/* Operator */}
@@ -673,10 +674,22 @@ export default function MasterBookings() {
                                 <span className="text-gray-500 block text-xs mb-1">Bus Plate</span>
                                 <span>{booking.route?.bus?.plateNumber || '—'}</span>
                               </div>
-                              {booking.payment && (
+                              {getBookingPayment(booking) && (
                                 <div>
                                   <span className="text-gray-500 block text-xs mb-1">Payment Reference</span>
-                                  <span className="font-mono text-xs">{booking.payment.reference}</span>
+                                  <span className="font-mono text-xs">{getBookingPayment(booking)?.reference || '—'}</span>
+                                </div>
+                              )}
+                              {booking.bookingOrder && (
+                                <div>
+                                  <span className="text-gray-500 block text-xs mb-1">Booking group total</span>
+                                  <span>UGX {Number(booking.bookingOrder.totalAmount || 0).toLocaleString()}</span>
+                                </div>
+                              )}
+                              {getBookingPayment(booking)?.amount !== undefined && booking.bookingOrder && (
+                                <div>
+                                  <span className="text-gray-500 block text-xs mb-1">Payment total for group</span>
+                                  <span>UGX {Number(getBookingPayment(booking)?.amount || 0).toLocaleString()}</span>
                                 </div>
                               )}
                               <div>

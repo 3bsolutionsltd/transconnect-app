@@ -71,6 +71,20 @@ router.get('/bookings', authenticateToken, async (req: Request, res: Response) =
             email: true
           }
         },
+        bookingOrder: {
+          select: {
+            payment: {
+              select: { status: true, method: true, reference: true }
+            },
+            payments: {
+              select: {
+                payment: {
+                  select: { status: true, method: true, reference: true }
+                }
+              }
+            }
+          }
+        },
         route: {
           include: {
             bus: {
@@ -112,7 +126,8 @@ router.get('/bookings', authenticateToken, async (req: Request, res: Response) =
         travelDate: booking.travelDate,
         createdAt: booking.createdAt,
         passenger: {
-          name: `${booking.user.firstName} ${booking.user.lastName}`,
+          name: `${booking.passengerFirstName} ${booking.passengerLastName}`.trim()
+            || `${booking.user.firstName} ${booking.user.lastName}`,
           phone: booking.user.phone,
           email: booking.user.email
         },
@@ -128,10 +143,11 @@ router.get('/bookings', authenticateToken, async (req: Request, res: Response) =
           model: booking.route.bus.model,
           capacity: booking.route.bus.capacity
         },
-        payment: booking.payment && Array.isArray(booking.payment) && booking.payment.length > 0 ? {
-          status: booking.payment[0].status,
-          method: booking.payment[0].method,
-          reference: booking.payment[0].reference
+        payment: booking.payment || booking.bookingOrder?.payment || booking.bookingOrder?.payments[0]?.payment
+          ? {
+          status: (booking.payment || booking.bookingOrder?.payment || booking.bookingOrder?.payments[0]?.payment)?.status,
+          method: (booking.payment || booking.bookingOrder?.payment || booking.bookingOrder?.payments[0]?.payment)?.method,
+          reference: (booking.payment || booking.bookingOrder?.payment || booking.bookingOrder?.payments[0]?.payment)?.reference
         } : null,
         qrCode: booking.qrCode
       })),

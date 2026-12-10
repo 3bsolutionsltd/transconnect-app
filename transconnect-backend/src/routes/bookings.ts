@@ -190,6 +190,21 @@ router.get('/admin/all', authenticateToken, async (req: Request, res: Response) 
           payment: {
             select: { id: true, status: true, method: true, amount: true, reference: true, createdAt: true },
           },
+          bookingOrder: {
+            select: {
+              totalAmount: true,
+              payment: {
+                select: { id: true, status: true, method: true, amount: true, reference: true },
+              },
+              payments: {
+                select: {
+                  payment: {
+                    select: { id: true, status: true, method: true, amount: true, reference: true },
+                  },
+                },
+              },
+            },
+          },
           assignments: {
             orderBy: { createdAt: 'desc' },
             take: 1,
