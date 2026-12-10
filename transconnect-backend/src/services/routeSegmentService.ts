@@ -4,6 +4,7 @@
  */
 
 import { PrismaClient, Prisma } from '@prisma/client';
+import { hasPlausibleAverageRoadSpeed } from '../utils/routePricing';
 
 const prisma = new PrismaClient();
 
@@ -64,8 +65,6 @@ export async function searchRoutesWithSegments(
 
   console.log(`Segment search called: ${origin} → ${destination}`);
 
-  await materializeLegacyViaRoutes();
-
   // SQL query to find all routes where origin and destination match any segment
   // Note: Using camelCase for columns as per Prisma schema
   const query = Prisma.sql`
@@ -102,9 +101,13 @@ export async function searchRoutesWithSegments(
 
   // Process each matching route
   const results: RouteSearchResult[] = [];
+  const processedRouteIds = new Set<string>();
 
   for (const raw of rawResults) {
     try {
+      if (processedRouteIds.has(raw.route_id)) continue;
+      processedRouteIds.add(raw.route_id);
+
       // Get route details
       const route = await prisma.route.findUnique({
         where: { id: raw.route_id },
@@ -116,6 +119,15 @@ export async function searchRoutesWithSegments(
       });
 
       if (!route) continue;
+
+      if (!hasPlausibleAverageRoadSpeed(Number(route.distance), Number(route.duration))) {
+        console.warn('Skipping route with implausible average road speed', {
+          routeId: route.id,
+          distanceKm: Number(route.distance),
+          durationMinutes: Number(route.duration),
+        });
+        continue;
+      }
 
       // Get segments for this journey
       const segments = await prisma.routeSegment.findMany({
@@ -148,6 +160,17 @@ export async function searchRoutesWithSegments(
         (sum, seg) => sum + (seg.durationMinutes || 0),
         0
       );
+      if (!hasPlausibleAverageRoadSpeed(totalDistance, totalDuration)) {
+        console.warn('Skipping route segment with implausible average road speed', {
+          routeId: route.id,
+          pickup: raw.pickup,
+          dropoff: raw.dropoff,
+          distanceKm: totalDistance,
+          durationMinutes: totalDuration,
+        });
+        continue;
+      }
+
       const basePrice = segments.reduce(
         (sum, seg) => sum + Number(seg.basePrice),
         0
@@ -184,79 +207,6 @@ export async function searchRoutesWithSegments(
     } catch (error) {
       console.error(`Error processing route ${raw.route_id}:`, error);
     }
-  }
-
-  // Keep legacy routes searchable when their segment rows are missing or incomplete.
-  const legacyRoutes = await prisma.route.findMany({
-    where: {
-      active: true,
-      via: { not: null },
-      operator: { approved: true },
-    },
-    include: {
-      bus: true,
-      operator: true,
-      serviceClasses: { include: { seats: true } },
-    },
-  });
-
-  const matchesLocation = (location: string, search: string) =>
-    location.trim().replace(/\s+/g, ' ').toLowerCase() ===
-    search.trim().replace(/\s+/g, ' ').toLowerCase();
-
-  for (const route of legacyRoutes) {
-    if (results.some((result) => result.routeId === route.id)) continue;
-
-    const locations = [route.origin, ...(route.via || '').split(','), route.destination]
-      .map((location) => location.trim())
-      .filter(Boolean);
-    const pickupIndex = locations.findIndex((location) => matchesLocation(location, origin));
-    const dropoffIndex = locations.findIndex(
-      (location, index) => index > pickupIndex && matchesLocation(location, destination)
-    );
-
-    if (pickupIndex < 0 || dropoffIndex < 0) continue;
-
-    const totalLegs = Math.max(locations.length - 1, 1);
-    const selectedLegs = dropoffIndex - pickupIndex;
-    const basePrice = Number(route.price) / totalLegs;
-    const distance = Number(route.distance) / totalLegs;
-    const duration = Math.round(Number(route.duration) / totalLegs);
-    const fallbackSegments = Array.from({ length: selectedLegs }, (_, index) => ({
-      segmentId: `${route.id}-legacy-${pickupIndex + index + 1}`,
-      basePrice,
-      adjustments: [],
-      finalPrice: basePrice,
-    }));
-
-    results.push({
-      routeId: route.id,
-      origin: route.origin,
-      destination: route.destination,
-      pickupLocation: locations[pickupIndex],
-      dropoffLocation: locations[dropoffIndex],
-      totalDistance: distance * selectedLegs,
-      totalDuration: duration * selectedLegs,
-      basePrice: basePrice * selectedLegs,
-      baseRouteFare: Number(route.price),
-      finalPrice: fallbackSegments.reduce((sum, segment) => sum + segment.finalPrice, 0),
-      segments: fallbackSegments,
-      serviceClasses: route.serviceClasses.map((serviceClass) => ({
-        id: serviceClass.id,
-        name: serviceClass.name,
-        fullRouteFare: serviceClass.fullRouteFare,
-        seatNumbers: serviceClass.seats.map((seat) => seat.seatNumber),
-      })),
-      departureTime: route.departureTime,
-      busInfo: {
-        plateNumber: route.bus.plateNumber,
-        model: route.bus.model,
-        capacity: route.bus.capacity,
-      },
-      operatorInfo: {
-        companyName: route.operator.companyName,
-      },
-    });
   }
 
   // Sort by final price

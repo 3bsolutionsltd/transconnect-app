@@ -289,6 +289,27 @@ export const transfersApi = {
     apiClient.delete(`/bookings/transfers/${transferId}`),
 };
 
+export const ticketOwnershipTransfersApi = {
+  request: (bookingId: string, recipient: {
+    recipientFirstName: string;
+    recipientLastName: string;
+    recipientPhone: string;
+  }) => apiClient.post(`/bookings/${bookingId}/ownership-transfers`, recipient),
+
+  getIncoming: () => apiClient.get('/bookings/ownership-transfers/incoming'),
+
+  getOutgoing: () => apiClient.get('/bookings/ownership-transfers/outgoing'),
+
+  accept: (transferId: string) =>
+    apiClient.post(`/bookings/ownership-transfers/${transferId}/accept`),
+
+  decline: (transferId: string) =>
+    apiClient.post(`/bookings/ownership-transfers/${transferId}/decline`),
+
+  cancel: (transferId: string) =>
+    apiClient.delete(`/bookings/ownership-transfers/${transferId}`),
+};
+
 // QR API
 export const qrApi = {
   validateQR: (qrData: string) =>

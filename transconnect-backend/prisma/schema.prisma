@@ -77,6 +77,13 @@ enum TransferStatus {
   CANCELLED // Customer cancelled the transfer request
 }
 
+enum TicketOwnershipTransferStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  CANCELLED
+}
+
 enum TransferReason {
   SCHEDULE_CONFLICT
   EMERGENCY
@@ -86,40 +93,43 @@ enum TransferReason {
 }
 
 model User {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  password  String
-  firstName String
-  lastName  String
-  phone     String   @unique
-  role      UserRole @default(PASSENGER)
+  id              String    @id @default(cuid())
+  email           String    @unique
+  password        String
+  firstName       String
+  lastName        String
+  phone           String    @unique
+  role            UserRole  @default(PASSENGER)
   // Dynamic role assignment. `role` above stays authoritative until every client reads roleId.
-  roleId    String?
-  verified  Boolean  @default(false)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  roleId          String?
+  verified        Boolean   @default(false)
+  phoneVerifiedAt DateTime? @map("phone_verified_at")
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   // Relations
-  roleDefinition          Role?                       @relation(fields: [roleId], references: [id], onDelete: SetNull)
-  externalIdentities      ExternalIdentity[]
-  bookings                Booking[]
-  bookingOrders           BookingOrder[]
-  rides                   Ride[]
-  payments                Payment[]
-  paymentReviewRequests   PaymentReconciliation[]     @relation("PaymentReviewRequests")
-  paymentReviewApprovals  PaymentReconciliation[]     @relation("PaymentReviewApprovals")
-  operator                Operator?
-  operatorUser            OperatorUser?
-  notifications           Notification[]
-  notificationPreferences UserNotificationPreference?
-  deviceTokens            DeviceToken[]
-  transferRequests        BookingTransfer[]           @relation("TransferRequests")
-  transferReviews         BookingTransfer[]           @relation("TransferReviews")
-  seatChanges             BookingSeatHistory[]        @relation("SeatChanges")
-  fieldOperatorScopes     FieldOperatorScope[]
-  bookingAssignmentsMade  BookingAssignment[]         @relation("BookingAssignmentsMade")
-  bookingLedgerEntries    BookingLedgerEntry[]        @relation("BookingLedgerActor")
-  bookingFollowUpsOwned   BookingFollowUp[]           @relation("BookingFollowUpOwner")
+  roleDefinition                   Role?                       @relation(fields: [roleId], references: [id], onDelete: SetNull)
+  externalIdentities               ExternalIdentity[]
+  bookings                         Booking[]
+  bookingOrders                    BookingOrder[]
+  rides                            Ride[]
+  payments                         Payment[]
+  paymentReviewRequests            PaymentReconciliation[]     @relation("PaymentReviewRequests")
+  paymentReviewApprovals           PaymentReconciliation[]     @relation("PaymentReviewApprovals")
+  operator                         Operator?
+  operatorUser                     OperatorUser?
+  notifications                    Notification[]
+  notificationPreferences          UserNotificationPreference?
+  deviceTokens                     DeviceToken[]
+  transferRequests                 BookingTransfer[]           @relation("TransferRequests")
+  transferReviews                  BookingTransfer[]           @relation("TransferReviews")
+  seatChanges                      BookingSeatHistory[]        @relation("SeatChanges")
+  fieldOperatorScopes              FieldOperatorScope[]
+  bookingAssignmentsMade           BookingAssignment[]         @relation("BookingAssignmentsMade")
+  bookingLedgerEntries             BookingLedgerEntry[]        @relation("BookingLedgerActor")
+  bookingFollowUpsOwned            BookingFollowUp[]           @relation("BookingFollowUpOwner")
+  ticketOwnershipTransfersSent     TicketOwnershipTransfer[]   @relation("TicketOwnershipTransferSender")
+  ticketOwnershipTransfersReceived TicketOwnershipTransfer[]   @relation("TicketOwnershipTransferRecipient")
 
   @@index([roleId])
   @@map("users")
@@ -432,6 +442,8 @@ model Booking {
   ledgerEntries             BookingLedgerEntry[]
   followUp                  BookingFollowUp?
   abandonedCheckoutReminder AbandonedCheckoutReminder?
+  ownershipTransfers        TicketOwnershipTransfer[]
+  ticketToken               String?                    @map("ticket_token")
 
   @@map("bookings")
 }
@@ -477,6 +489,30 @@ model BookingLedgerEntry {
   @@index([bookingId, createdAt])
   @@index([operatorId, createdAt])
   @@map("booking_ledger_entries")
+}
+
+model TicketOwnershipTransfer {
+  id                 String                        @id @default(cuid())
+  bookingId          String                        @map("booking_id")
+  senderUserId       String                        @map("sender_user_id")
+  recipientUserId    String?                       @map("recipient_user_id")
+  recipientFirstName String                        @map("recipient_first_name")
+  recipientLastName  String                        @map("recipient_last_name")
+  recipientPhone     String                        @map("recipient_phone")
+  status             TicketOwnershipTransferStatus @default(PENDING)
+  requestedAt        DateTime                      @default(now()) @map("requested_at")
+  acceptedAt         DateTime?                     @map("accepted_at")
+  updatedAt          DateTime                      @updatedAt @map("updated_at")
+
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  sender    User    @relation("TicketOwnershipTransferSender", fields: [senderUserId], references: [id], onDelete: Cascade)
+  recipient User?   @relation("TicketOwnershipTransferRecipient", fields: [recipientUserId], references: [id], onDelete: SetNull)
+
+  @@index([bookingId, status])
+  @@index([senderUserId, status])
+  @@index([recipientPhone, status])
+  @@index([recipientUserId, status])
+  @@map("ticket_ownership_transfers")
 }
 
 model BookingFollowUp {

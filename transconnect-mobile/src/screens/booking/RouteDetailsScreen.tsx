@@ -14,6 +14,7 @@ import { useQuery } from '@tanstack/react-query';
 import { bookingsApi, routesApi, API_BASE_URL } from '../../services/api';
 import { offlineStorage } from '../../services/offlineStorage';
 import { useAuth } from '../../contexts/AuthContext';
+import { getSearchFareOverrides } from '../../utils/routePricing';
 
 export default function RouteDetailsScreen({ route, navigation }: any) {
   const { route: routeData, passengers, searchParams, tripContext } = route.params || {};
@@ -42,9 +43,22 @@ export default function RouteDetailsScreen({ route, navigation }: any) {
         const routePayload = response.data?.route || response.data;
 
         if (routePayload) {
-          offlineStorage.saveRoutes([routePayload]).catch(err =>
+          const routeWithSearchFare = {
+            ...routePayload,
+            ...routeData,
+            ...getSearchFareOverrides(routeData, routePayload),
+            bus: { ...routePayload.bus, ...routeData.bus },
+            operator: { ...routePayload.operator, ...routeData.operator },
+            stops: routePayload.stops || routeData.stops,
+            serviceClasses: routePayload.serviceClasses?.length
+              ? routePayload.serviceClasses
+              : routeData.serviceClasses,
+            availability: routePayload.availability ?? routeData.availability,
+          };
+          offlineStorage.saveRoutes([routeWithSearchFare]).catch(err =>
             console.log('Failed to cache route details:', err)
           );
+          return routeWithSearchFare;
         }
 
         return routePayload;
@@ -382,20 +396,19 @@ export default function RouteDetailsScreen({ route, navigation }: any) {
           <View style={styles.priceBreakdown}>
             <View style={styles.priceRow}>
               <Text style={styles.priceLabel}>
-                Base fare × {passengers} passenger{passengers > 1 ? 's' : ''}
+                Ticket fare × {passengers} passenger{passengers > 1 ? 's' : ''}
               </Text>
               <Text style={styles.priceValue}>UGX {totalPrice.toLocaleString()}</Text>
             </View>
 
-            <View style={styles.priceRow}>
-              <Text style={styles.priceLabel}>Service fee</Text>
-              <Text style={styles.priceValue}>UGX 0</Text>
-            </View>
+            <Text style={styles.checkoutFeesNote}>
+              Booking and payment fees are calculated at checkout.
+            </Text>
 
             <View style={styles.divider} />
 
             <View style={styles.totalRow}>
-              <Text style={styles.totalLabel}>Total Amount</Text>
+              <Text style={styles.totalLabel}>Estimated ticket subtotal</Text>
               <Text style={styles.totalValue}>UGX {totalPrice.toLocaleString()}</Text>
             </View>
           </View>
@@ -601,6 +614,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 12,
+  },
+  checkoutFeesNote: {
+    marginBottom: 12,
+    color: '#6B7280',
+    fontSize: 13,
   },
   priceLabel: {
     fontSize: 16,

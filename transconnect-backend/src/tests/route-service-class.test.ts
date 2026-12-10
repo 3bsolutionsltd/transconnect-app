@@ -2,6 +2,7 @@ import {
   calculateClassFare,
   normalizeServiceClasses,
 } from '../services/routeServiceClass.service';
+import { hasPlausibleAverageRoadSpeed } from '../utils/routePricing';
 
 describe('route service classes', () => {
   it('creates a single legacy class covering the bus when configuration is omitted', () => {
@@ -39,5 +40,12 @@ describe('route service classes', () => {
 
   it('scales a partial-route fare proportionally to the selected class fare', () => {
     expect(calculateClassFare(12000, 30000, 45000)).toBe(18000);
+  });
+
+  it('rejects legacy routes whose configured duration implies impossible bus speeds', () => {
+    expect(hasPlausibleAverageRoadSpeed(344, 7)).toBe(false);
+    expect(hasPlausibleAverageRoadSpeed(349, 7)).toBe(false);
+    expect(hasPlausibleAverageRoadSpeed(50, 2)).toBe(false);
+    expect(hasPlausibleAverageRoadSpeed(411, 480)).toBe(true);
   });
 });

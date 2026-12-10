@@ -113,6 +113,7 @@ export default function PaymentScreen({ route, navigation }: any) {
   const [paymentId, setPaymentId] = useState<string | null>(null);
   const [feeQuote, setFeeQuote] = useState<any>(null);
   const [feeQuoteMethod, setFeeQuoteMethod] = useState<PaymentMethod | null>(null);
+  const currentFeeQuote = feeQuoteMethod === selectedMethod ? feeQuote : null;
   const [activeBooking, setActiveBooking] = useState<any>(existingBooking || null);
   const [activeBookings, setActiveBookings] = useState<any[]>(existingOrder?.bookings || (existingBooking ? [existingBooking] : []));
   const [activeOrder, setActiveOrder] = useState<any>(existingOrder || null);
@@ -675,37 +676,45 @@ export default function PaymentScreen({ route, navigation }: any) {
           <View style={styles.summaryRow}>
             <Text style={styles.summaryLabel}>Ticket subtotal</Text>
             <Text style={styles.summaryValue}>
-              UGX {Number(feeQuote?.subtotal ?? displayTotalAmount).toLocaleString()}
+              UGX {Number(currentFeeQuote?.subtotal ?? displayTotalAmount).toLocaleString()}
             </Text>
           </View>
-          {feeQuote?.otherCharges?.map((charge: { id: string; name: string; amount: number }) => (
+          {!currentFeeQuote && (
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Booking and payment fees</Text>
+              <Text style={styles.summaryValue}>Calculated before reservation</Text>
+            </View>
+          )}
+          {currentFeeQuote?.otherCharges?.map((charge: { id: string; name: string; amount: number }) => (
             <View style={styles.summaryRow} key={charge.id}>
               <Text style={styles.summaryLabel}>{charge.name}</Text>
               <Text style={styles.summaryValue}>UGX {Number(charge.amount).toLocaleString()}</Text>
             </View>
           ))}
-          {Number(feeQuote?.discountAmount) > 0 && (
+          {Number(currentFeeQuote?.discountAmount) > 0 && (
             <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>Discount</Text>
               <Text style={[styles.summaryValue, { color: '#15803D' }]}>
-                −UGX {Number(feeQuote.discountAmount).toLocaleString()}
+                −UGX {Number(currentFeeQuote.discountAmount).toLocaleString()}
               </Text>
             </View>
           )}
           <View style={styles.summaryRow}>
             <Text style={styles.summaryLabel}>Payment service fee</Text>
             <Text style={styles.summaryValue}>
-              {feeQuote && feeQuoteMethod === selectedMethod
-                ? `UGX ${Number(feeQuote.feeAmount).toLocaleString()}`
+              {currentFeeQuote
+                ? `UGX ${Number(currentFeeQuote.feeAmount).toLocaleString()}`
                 : 'Shown before confirmation'}
             </Text>
           </View>
           <View style={[styles.summaryRow, styles.totalRow]}>
-            <Text style={styles.totalLabel}>Total due</Text>
+            <Text style={styles.totalLabel}>
+              {currentFeeQuote ? 'Total due' : 'Estimated ticket subtotal'}
+            </Text>
             <Text style={styles.totalValue}>
               UGX {Number(
-                feeQuote && feeQuoteMethod === selectedMethod
-                  ? feeQuote.totalAmount
+              currentFeeQuote
+                ? currentFeeQuote.totalAmount
                   : displayTotalAmount
               ).toLocaleString()}
             </Text>
@@ -800,11 +809,11 @@ export default function PaymentScreen({ route, navigation }: any) {
             <>
               <Text style={styles.payButtonText}>
                 {user
-                  ? feeQuote && feeQuoteMethod === selectedMethod
+                  ? currentFeeQuote
                     ? `${selectedMethod === 'cash'
                       ? selectedSeatCount > 1 ? `Reserve all ${selectedSeatCount} seats` : 'Reserve Seat'
-                      : selectedSeatCount > 1 ? `Pay for all ${selectedSeatCount} seats` : 'Pay'} · UGX ${Number(feeQuote.totalAmount).toLocaleString()}`
-                    : `Review total & hold seats · UGX ${displayTotalAmount.toLocaleString()}`
+                      : selectedSeatCount > 1 ? `Pay for all ${selectedSeatCount} seats` : 'Pay'} · UGX ${Number(currentFeeQuote.totalAmount).toLocaleString()}`
+                    : `Review fees & hold seats · Est. UGX ${displayTotalAmount.toLocaleString()}`
                   : 'Verify phone & continue'}
               </Text>
               <Ionicons name="arrow-forward" size={20} color="#FFFFFF" />

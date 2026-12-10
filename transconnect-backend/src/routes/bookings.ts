@@ -1209,6 +1209,7 @@ router.get('/my-bookings', authenticateToken, async (req: Request, res: Response
               }
             },
             bookings: {
+              where: { userId },
               include: {
                 route: {
                   include: {

@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import Constants from 'expo-constants';
 import { useAuth } from '../../contexts/AuthContext';
 import { useQuery } from '@tanstack/react-query';
 import { bookingsApi, customerCommunicationsApi } from '../../services/api';
@@ -18,6 +19,7 @@ import { openWhatsAppSupport, type CustomerCommunicationInfo } from '../../servi
 
 export default function ProfileScreen({ navigation }: any) {
   const { user, logout } = useAuth();
+  const appVersion = Constants.expoConfig?.version || 'Unknown';
   const [supportInfo, setSupportInfo] = React.useState<CustomerCommunicationInfo | null>(null);
 
   React.useEffect(() => {
@@ -194,9 +196,9 @@ export default function ProfileScreen({ navigation }: any) {
     {
       icon: 'information-circle-outline',
       title: 'About',
-      subtitle: 'App version and information',
+      subtitle: `Version ${appVersion}`,
       onPress: () => {
-        Alert.alert('TransConnect', 'Version 1.0.0\nMaking travel easier in Uganda\n\n© 2024 TransConnect. All rights reserved.');
+        Alert.alert('TransConnect', `Version ${appVersion}\nMaking travel easier in Uganda\n\n© 2024 TransConnect. All rights reserved.`);
       },
     },
   ];

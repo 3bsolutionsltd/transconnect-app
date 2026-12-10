@@ -55,12 +55,16 @@
     "web": {},
     "plugins": [
       "expo-camera",
-      ["expo-notifications", {
-        "icon": "./assets/images/logo.png",
-        "color": "#1E40AF"
-      }],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/logo.png",
+          "color": "#1E40AF"
+        }
+      ],
       "expo-location",
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-font"
     ],
     "extra": {
       "apiUrl": "https://api.transconnect.app/api",

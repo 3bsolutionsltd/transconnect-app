@@ -908,11 +908,17 @@ router.post('/verify-otp', [
           lastName,
           phone: normalizedPhone,
           role: 'PASSENGER',
-          verified: true // Phone verified via OTP
+          verified: true,
+          phoneVerifiedAt: new Date(),
         }
       });
 
       console.log(`✅ New passenger account created: ${user.id}`);
+    } else if (!user.phoneVerifiedAt) {
+      user = await prisma.user.update({
+        where: { id: user.id },
+        data: { phoneVerifiedAt: new Date() },
+      });
     } else {
       console.log(`✅ Existing user logged in: ${user.id}`);
     }

@@ -37,7 +37,7 @@ function formatDuration(durationMinutes: unknown): string {
 function formatPrice(price: unknown): string {
   const numericPrice = Number(price);
   return Number.isFinite(numericPrice) && numericPrice >= 0
-    ? numericPrice.toLocaleString()
+    ? Math.round(numericPrice).toLocaleString()
     : 'Price unavailable';
 }
 

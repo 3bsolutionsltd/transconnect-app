@@ -1,6 +1,16 @@
-import { getBookingTicketValidationError } from '../services/booking-ticket-validation.service';
+import {
+  getBookingTicketValidationError,
+  getTicketQrTokenValidationError,
+} from '../services/booking-ticket-validation.service';
 
 describe('booking ticket validation', () => {
+  it('rejects a stale or missing QR token after ownership changes', () => {
+    expect(getTicketQrTokenValidationError('current-token', 'previous-token')).toMatch(/QR code has been replaced/);
+    expect(getTicketQrTokenValidationError('current-token', undefined)).toMatch(/QR code has been replaced/);
+    expect(getTicketQrTokenValidationError('current-token', 'current-token')).toBeNull();
+    expect(getTicketQrTokenValidationError(null, undefined)).toBeNull();
+  });
+
   it('allows a confirmed, fully paid order', () => {
     expect(getBookingTicketValidationError({
       status: 'CONFIRMED',

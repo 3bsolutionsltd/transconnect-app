@@ -396,6 +396,13 @@ export default function BookingsScreen({ navigation }: any) {
           <Ionicons name="swap-horizontal-outline" size={18} color="#8B5CF6" />
           <Text style={styles.transfersLinkText}>Transfers</Text>
         </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => navigation.navigate('TicketOwnershipTransfers')}
+          style={styles.transfersLink}
+        >
+          <Ionicons name="people-outline" size={18} color="#2563EB" />
+          <Text style={[styles.transfersLinkText, styles.ticketTransfersLinkText]}>Ticket transfers</Text>
+        </TouchableOpacity>
         {isOffline && (
           <View style={styles.offlineBadge}>
             <Ionicons name="cloud-offline-outline" size={14} color="#F59E0B" />
@@ -443,7 +450,14 @@ export default function BookingsScreen({ navigation }: any) {
           </View>
           <View style={styles.statCard}>
             <Ionicons name="cash-outline" size={24} color="#8B5CF6" />
-            <Text style={styles.statValue}>₦{stats.totalSpent.toLocaleString()}</Text>
+            <Text
+              style={styles.statValue}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+            >
+              UGX {stats.totalSpent.toLocaleString()}
+            </Text>
             <Text style={styles.statLabel}>Total Spent</Text>
           </View>
         </View>
@@ -696,11 +710,14 @@ const styles = StyleSheet.create({
   },
   statsContainer: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     marginBottom: 16,
-    gap: 12,
+    columnGap: 12,
+    rowGap: 12,
   },
   statCard: {
-    flex: 1,
+    flexBasis: '48%',
+    flexGrow: 1,
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
     padding: 12,
@@ -782,17 +799,22 @@ const styles = StyleSheet.create({
   },
   travelInfo: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-start',
+    columnGap: 12,
+    rowGap: 8,
     marginBottom: 16,
   },
   infoRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 1,
   },
   infoText: {
     fontSize: 14,
     color: '#6B7280',
     marginLeft: 4,
+    flexShrink: 1,
   },
   paymentGuidanceBox: {
     backgroundColor: '#FFFBEB',
@@ -812,8 +834,10 @@ const styles = StyleSheet.create({
   },
   actionRow: {
     flexDirection: 'row',
-    justifyContent: 'flex-end',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-start',
     alignItems: 'center',
+    gap: 8,
   },
   viewTicketButton: {
     flexDirection: 'row',
@@ -822,7 +846,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 8,
-    marginRight: 8,
   },
   viewTicketText: {
     fontSize: 14,
@@ -837,7 +860,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 8,
-    marginRight: 8,
   },
   transferButtonText: {
     fontSize: 14,
@@ -852,7 +874,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 8,
-    marginRight: 8,
   },
   cancelButtonText: {
     fontSize: 14,
@@ -867,7 +888,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 8,
-    marginRight: 8,
   },
   payNowText: {
     fontSize: 14,
@@ -885,6 +905,9 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#8B5CF6',
     fontWeight: '600',
+  },
+  ticketTransfersLinkText: {
+    color: '#2563EB',
   },
   detailsButton: {
     paddingHorizontal: 12,

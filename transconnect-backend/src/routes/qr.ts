@@ -1,7 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { authenticateToken } from '../middleware/auth';
-import { getBookingTicketValidationError } from '../services/booking-ticket-validation.service';
+import {
+  getBookingTicketValidationError,
+  getTicketQrTokenValidationError,
+} from '../services/booking-ticket-validation.service';
 import QRCode from 'qrcode';
 
 const router = Router();
@@ -60,13 +63,17 @@ router.post('/generate', authenticateToken, async (req: Request, res: Response) 
     // Generate comprehensive QR data
     const qrData = {
       bookingId: booking.id,
-      passengerName: `${booking.user.firstName} ${booking.user.lastName}`,
+      passengerName: [
+        booking.passengerFirstName || booking.user.firstName,
+        booking.passengerLastName || booking.user.lastName,
+      ].join(' '),
       route: `${booking.route.origin} → ${booking.route.destination}`,
       seatNumber: booking.seatNumber,
       travelDate: booking.travelDate.toISOString().split('T')[0],
       busPlate: booking.route.bus.plateNumber,
       operator: booking.route.operator.companyName,
       amount: booking.totalAmount,
+      ticketToken: booking.ticketToken || undefined,
       generatedAt: new Date().toISOString(),
       signature: generateBookingSignature(booking.id, booking.userId)
     };
@@ -129,7 +136,7 @@ router.post('/validate', async (req: Request, res: Response) => {
       }
     }
 
-    const { bookingId, signature } = parsedData;
+    const { bookingId, signature, ticketToken } = parsedData;
 
     if (!bookingId) {
       return res.status(400).json({ error: 'Invalid QR code: missing booking ID' });
@@ -169,6 +176,14 @@ router.post('/validate', async (req: Request, res: Response) => {
       return res.status(404).json({ 
         valid: false, 
         error: 'Booking not found' 
+      });
+    }
+
+    const qrTokenError = getTicketQrTokenValidationError(booking.ticketToken, ticketToken);
+    if (qrTokenError) {
+      return res.status(400).json({
+        valid: false,
+        error: qrTokenError,
       });
     }
 

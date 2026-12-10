@@ -31,9 +31,11 @@ import BookingConfirmationScreen from '../screens/booking/BookingConfirmationScr
 // Transfer Screens
 import TransferRequestScreen from '../screens/booking/TransferRequestScreen';
 import MyTransfersScreen from '../screens/bookings/MyTransfersScreen';
+import TicketOwnershipTransfersScreen from '../screens/bookings/TicketOwnershipTransfersScreen';
 
 // Other Screens
 import TicketDetailScreen from '../screens/tickets/TicketDetailScreen';
+import TicketOwnershipTransferRequestScreen from '../screens/tickets/TicketOwnershipTransferRequestScreen';
 
 const Stack = createStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -132,9 +134,19 @@ const AppStack = () => (
       component={TransferRequestScreen}
       options={{ headerShown: false }}
     />
+    <Stack.Screen
+      name="TicketOwnershipTransferRequest"
+      component={TicketOwnershipTransferRequestScreen}
+      options={{ headerShown: false }}
+    />
     <Stack.Screen 
       name="MyTransfers" 
       component={MyTransfersScreen}
+      options={{ headerShown: false }}
+    />
+    <Stack.Screen
+      name="TicketOwnershipTransfers"
+      component={TicketOwnershipTransfersScreen}
       options={{ headerShown: false }}
     />
   </Stack.Navigator>

@@ -11,6 +11,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { bookingsApi } from '../../services/api';
+import { calculateClassSegmentFare } from '../../utils/routePricing';
 
 interface ServiceClass {
   id: string | null;
@@ -196,7 +197,7 @@ export default function SeatSelectionScreen({ route, navigation }: any) {
     const baseRouteFare = Number(routeData.baseRouteFare || routeData.price || 0);
     const segmentFare = Number(routeData.price || 0);
     if (!seat || baseRouteFare <= 0) return segmentFare;
-    return Math.round((segmentFare * seat.fullRouteFare) / baseRouteFare);
+    return calculateClassSegmentFare(segmentFare, baseRouteFare, seat.fullRouteFare);
   };
 
   const renderSeat = (seat: Seat) => {
@@ -303,11 +304,15 @@ export default function SeatSelectionScreen({ route, navigation }: any) {
         </View>
         {serviceClasses.length > 0 && (
           <>
-            <Text style={styles.classListHeading}>Available classes (full-route fares)</Text>
+            <Text style={styles.classListHeading}>Available class fares for this trip</Text>
             <View style={styles.classList}>
               {serviceClasses.map((serviceClass) => (
                 <Text key={serviceClass.id || serviceClass.name} style={styles.classItem}>
-                  {serviceClass.name}: UGX {serviceClass.fullRouteFare.toLocaleString()}
+                  {serviceClass.name}: UGX {calculateClassSegmentFare(
+                    Number(routeData.price || 0),
+                    Number(routeData.baseRouteFare || routeData.price || 0),
+                    serviceClass.fullRouteFare
+                  ).toLocaleString()} per ticket
                 </Text>
               ))}
             </View>

@@ -7,6 +7,13 @@ type BookingTicketState = {
   } | null;
 };
 
+export function getTicketQrTokenValidationError(currentToken: string | null, scannedToken: unknown): string | null {
+  if (currentToken && scannedToken !== currentToken) {
+    return 'This ticket QR code has been replaced. Ask the ticket owner to open the latest ticket.';
+  }
+  return null;
+}
+
 export function getBookingTicketValidationError(booking: BookingTicketState): string | null {
   if (booking.status === 'EXPIRED' || booking.bookingOrder?.reservationStatus === 'EXPIRED') {
     return 'This booking has expired and is not valid for boarding.';

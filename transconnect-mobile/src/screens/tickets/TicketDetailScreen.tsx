@@ -25,7 +25,7 @@ import {
   openWhatsAppSupport,
   type CustomerCommunicationInfo,
 } from '../../services/customerCommunications';
-import { canCancelBooking, canRequestTransfer } from '../../utils/bookingUtils';
+import { canCancelBooking, canRequestTransfer, canTransferTicket } from '../../utils/bookingUtils';
 
 export default function TicketDetailScreen({ route, navigation }: any) {
   const { booking } = route.params;
@@ -125,6 +125,10 @@ export default function TicketDetailScreen({ route, navigation }: any) {
 
   const handleRequestTransfer = () => {
     navigation.navigate('TransferRequest', { booking });
+  };
+
+  const handleTransferTicket = () => {
+    navigation.navigate('TicketOwnershipTransferRequest', { booking });
   };
 
   const getStatusColor = (status: string) => {
@@ -238,6 +242,7 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
     travelDate: booking.travelDate,
     seats: booking.seats || booking.passengerCount,
     status: booking.status,
+    ticketToken: booking.ticketToken,
   });
 
   return (
@@ -474,6 +479,12 @@ ${booking.serviceClassName ? `Service class: ${booking.serviceClassName}\n` : ''
           </View>
 
           <View style={styles.secondaryActionButtons}>
+            {canTransferTicket(booking) && (
+              <TouchableOpacity style={styles.secondaryButton} onPress={handleTransferTicket}>
+                <Ionicons name="person-add-outline" size={20} color="#FFFFFF" />
+                <Text style={styles.secondaryButtonText}>Transfer to Passenger</Text>
+              </TouchableOpacity>
+            )}
             {canRequestTransfer(booking) && (
               <TouchableOpacity style={styles.secondaryButton} onPress={handleRequestTransfer}>
                 <Ionicons name="swap-horizontal-outline" size={20} color="#FFFFFF" />

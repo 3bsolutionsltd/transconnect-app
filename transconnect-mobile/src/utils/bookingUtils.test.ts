@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { canCancelBooking, canRequestTransfer, isFutureOrToday } from './bookingUtils';
+import { canCancelBooking, canRequestTransfer, canTransferTicket, isFutureOrToday } from './bookingUtils';
 
 const tomorrow = () => new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
@@ -18,6 +18,26 @@ describe('booking action eligibility', () => {
 
     expect(canRequestTransfer({ status: 'CONFIRMED', travelDate })).toBe(true);
     expect(canRequestTransfer({ status: 'PENDING', travelDate })).toBe(false);
+  });
+
+  it('allows passenger ownership transfer only for paid confirmed future tickets', () => {
+    const travelDate = tomorrow();
+
+    expect(canTransferTicket({
+      status: 'CONFIRMED',
+      travelDate,
+      bookingOrder: { paymentStatus: 'COMPLETED' },
+    })).toBe(true);
+    expect(canTransferTicket({
+      status: 'CONFIRMED',
+      travelDate,
+      bookingOrder: { paymentStatus: 'PENDING' },
+    })).toBe(false);
+    expect(canTransferTicket({
+      status: 'PENDING',
+      travelDate,
+      payment: { status: 'COMPLETED' },
+    })).toBe(false);
   });
 
   it('rejects missing and invalid travel dates', () => {
