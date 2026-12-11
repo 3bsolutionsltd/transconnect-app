@@ -15,7 +15,10 @@ async function cleanupFailedMigrations() {
     const deletedMigrations = [
       '20260128155514_add_segment_enabled_to_routes',
       '20260128155900_add_segment_enabled',
-      '20260128162500_add_missing_route_columns'
+      '20260128162500_add_missing_route_columns',
+      // The ticket-transfer migration is idempotent and may need to be retried
+      // after a deployment interrupted while creating its objects.
+      '20261127120000_ticket_ownership_transfer'
     ];
     
     for (const migrationName of deletedMigrations) {
