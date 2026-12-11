@@ -18,7 +18,9 @@ async function cleanupFailedMigrations() {
       '20260128162500_add_missing_route_columns',
       // The ticket-transfer migration is idempotent and may need to be retried
       // after a deployment interrupted while creating its objects.
-      '20261127120000_ticket_ownership_transfer'
+      '20261127120000_ticket_ownership_transfer',
+      // This migration may also have partially-created its enum or column.
+      '20261210000000_add_booking_charge_application_scope'
     ];
     
     for (const migrationName of deletedMigrations) {
