@@ -23,6 +23,7 @@
 - Customer communication settings already provide support contacts, ticket instructions, and pickup notes.
 - Booking operations now have a current follow-up record per booking with owner, status, next action, due date, outcome, and ledger audit entries; the admin booking view exposes payment, overdue-hold, travel-approaching, reconciliation, and overdue-follow-up queues.
 - Bookings persist the selected service-class fare and total. This plan does not introduce scheduled fare changes; future fare edits must not rewrite existing booking/payment snapshots.
+- Admins can apply a reviewed bulk fare adjustment to active routes, an operator, or a route search. The operation supports fixed UGX or percentage changes, optional rounding, route selection in the preview, updates every service class while synchronizing the route's default fare, and records an audit batch. Existing booking fare snapshots are never rewritten.
 
 Implementation anchors include:
 

@@ -1,12 +1,173 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import { prisma } from '../lib/prisma';
-import { authenticateToken } from '../middleware/auth';
+import { authenticateToken, AuthRequest, isAdmin } from '../middleware/auth';
 import { searchRoutesWithSegments, materializeLegacyViaRoutes, syncStopsFromSegments } from '../services/routeSegmentService';
 import { osrmService } from '../services/osrm.service';
 import { normalizeServiceClasses, replaceServiceClasses } from '../services/routeServiceClass.service';
 import { capSegmentFare } from '../utils/routePricing';
 
 const router = Router();
+
+type BulkFareAdjustment = {
+  adjustmentType: 'fixed' | 'percentage';
+  adjustmentValue: number;
+  roundTo?: number;
+};
+
+const getBulkFareInput = (body: any): BulkFareAdjustment => {
+  const adjustmentType = body?.adjustmentType;
+  const adjustmentValue = Number(body?.adjustmentValue);
+  const roundTo = body?.roundTo === undefined || body?.roundTo === null || body?.roundTo === ''
+    ? undefined
+    : Number(body.roundTo);
+
+  if (adjustmentType !== 'fixed' && adjustmentType !== 'percentage') {
+    throw new Error('adjustmentType must be fixed or percentage');
+  }
+  if (!Number.isFinite(adjustmentValue)) {
+    throw new Error('adjustmentValue must be a finite number');
+  }
+  if (adjustmentType === 'percentage' && adjustmentValue <= -100) {
+    throw new Error('Percentage adjustment cannot reduce a fare to zero or below');
+  }
+  if (roundTo !== undefined && (!Number.isInteger(roundTo) || roundTo < 1)) {
+    throw new Error('roundTo must be a positive whole number');
+  }
+
+  return { adjustmentType, adjustmentValue, roundTo };
+};
+
+const getBulkFareWhere = (body: any) => {
+  const routeIds = Array.isArray(body?.routeIds)
+    ? body.routeIds.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+    : [];
+  if (routeIds.length > 500) {
+    throw new Error('Select no more than 500 routes per bulk update');
+  }
+
+  const where: any = {
+    ...(routeIds.length ? { id: { in: routeIds } } : {}),
+    ...(body?.operatorId ? { operatorId: String(body.operatorId) } : {}),
+    ...(body?.activeOnly !== false ? { active: true } : {}),
+  };
+  if (typeof body?.search === 'string' && body.search.trim()) {
+    const search = body.search.trim();
+    where.OR = [
+      { origin: { contains: search, mode: 'insensitive' } },
+      { destination: { contains: search, mode: 'insensitive' } },
+      { via: { contains: search, mode: 'insensitive' } },
+    ];
+  }
+  return where;
+};
+
+const calculateBulkFare = (fare: number, input: BulkFareAdjustment) => {
+  const adjusted = input.adjustmentType === 'fixed'
+    ? fare + input.adjustmentValue
+    : fare * (1 + input.adjustmentValue / 100);
+  const rounded = input.roundTo ? Math.round(adjusted / input.roundTo) * input.roundTo : adjusted;
+  return Math.round((rounded + Number.EPSILON) * 100) / 100;
+};
+
+const getBulkFarePreview = async (body: any) => {
+  const input = getBulkFareInput(body);
+  const routes = await prisma.route.findMany({
+    where: getBulkFareWhere(body),
+    orderBy: [{ origin: 'asc' }, { destination: 'asc' }],
+    include: {
+      operator: { select: { id: true, companyName: true } },
+      serviceClasses: { orderBy: { name: 'asc' } },
+    },
+  });
+  const items = routes.flatMap(route => {
+    const classes = route.serviceClasses.length
+      ? route.serviceClasses
+      : [{ id: null, name: route.serviceClass, fullRouteFare: route.price }];
+    return classes.map(serviceClass => ({
+      routeId: route.id,
+      serviceClassId: serviceClass.id,
+      route: `${route.origin} → ${route.destination}`,
+      operator: route.operator.companyName,
+      serviceClass: serviceClass.name,
+      beforeFare: serviceClass.fullRouteFare,
+      afterFare: calculateBulkFare(serviceClass.fullRouteFare, input),
+    }));
+  });
+  const invalidItems = items.filter(item => item.afterFare < 0);
+  if (invalidItems.length) {
+    throw new Error('The adjustment would make one or more fares negative');
+  }
+  return { input, routes, items };
+};
+
+router.post('/bulk-price/preview', authenticateToken, isAdmin, async (req: Request, res: Response) => {
+  try {
+    const preview = await getBulkFarePreview(req.body);
+    return res.json({
+      adjustment: preview.input,
+      routeCount: preview.routes.length,
+      fareCount: preview.items.length,
+      items: preview.items,
+    });
+  } catch (error) {
+    return res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid bulk fare update' });
+  }
+});
+
+router.post('/bulk-price/apply', authenticateToken, isAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const preview = await getBulkFarePreview(req.body);
+    if (!preview.items.length) {
+      return res.status(400).json({ error: 'No matching route fares were found' });
+    }
+
+    const batchId = crypto.randomUUID();
+    await prisma.$transaction(async tx => {
+      for (const route of preview.routes) {
+        const routeItems = preview.items.filter(item => item.routeId === route.id);
+        for (const item of routeItems) {
+          if (item.serviceClassId) {
+            await tx.routeServiceClass.update({
+              where: { id: item.serviceClassId },
+              data: { fullRouteFare: item.afterFare },
+            });
+          }
+          await tx.routePriceChangeAudit.create({
+            data: {
+              batchId,
+              routeId: item.routeId,
+              serviceClassId: item.serviceClassId,
+              actorUserId: req.user!.id,
+              adjustmentType: preview.input.adjustmentType,
+              adjustmentValue: preview.input.adjustmentValue,
+              beforeFare: item.beforeFare,
+              afterFare: item.afterFare,
+            },
+          });
+        }
+        const defaultItem = routeItems.find(item =>
+          item.serviceClass.toLowerCase() === route.serviceClass.toLowerCase()
+        ) || routeItems[0];
+        await tx.route.update({
+          where: { id: route.id },
+          data: { price: defaultItem.afterFare },
+        });
+      }
+    });
+
+    return res.json({
+      message: 'Bulk fare update applied successfully',
+      batchId,
+      routeCount: preview.routes.length,
+      fareCount: preview.items.length,
+      adjustment: preview.input,
+    });
+  } catch (error) {
+    console.error('Bulk fare update error:', error);
+    return res.status(400).json({ error: error instanceof Error ? error.message : 'Failed to apply bulk fare update' });
+  }
+});
 
 // NEW: Segment-based route search (supports stopovers as origin/destination)
 router.get('/search-segments', async (req: Request, res: Response) => {

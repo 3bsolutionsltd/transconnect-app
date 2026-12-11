@@ -8,7 +8,8 @@ import {
   DollarSign, 
   ToggleLeft,
   ToggleRight,
-  Search
+  Search,
+  SlidersHorizontal
 } from 'lucide-react';
 import RouteServiceClassEditor, {
   buildServiceClassPayload,
@@ -67,6 +68,23 @@ const RouteManagement: React.FC = () => {
     { name: 'Standard', fullRouteFare: '', seats: 'all' },
   ]);
   const [formError, setFormError] = useState('');
+  const [showBulkPriceModal, setShowBulkPriceModal] = useState(false);
+  const [bulkPriceForm, setBulkPriceForm] = useState({
+    adjustmentType: 'fixed' as 'fixed' | 'percentage',
+    adjustmentValue: '',
+    roundTo: '100',
+    activeOnly: true,
+    operatorId: '',
+    search: '',
+  });
+  const [bulkPreview, setBulkPreview] = useState<{
+    routeCount: number;
+    fareCount: number;
+    items: Array<{ routeId: string; route: string; operator: string; serviceClass: string; beforeFare: number; afterFare: number }>;
+  } | null>(null);
+  const [selectedBulkRouteIds, setSelectedBulkRouteIds] = useState<string[]>([]);
+  const [bulkPriceError, setBulkPriceError] = useState('');
+  const [bulkPriceLoading, setBulkPriceLoading] = useState(false);
 
   const API_BASE_URL = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace(/\/api\/?$/, '') + '/api';
 
@@ -291,6 +309,70 @@ const RouteManagement: React.FC = () => {
     setShowAddModal(true);
   };
 
+  const getBulkPricePayload = () => ({
+    adjustmentType: bulkPriceForm.adjustmentType,
+    adjustmentValue: Number(bulkPriceForm.adjustmentValue),
+    roundTo: bulkPriceForm.roundTo ? Number(bulkPriceForm.roundTo) : undefined,
+    activeOnly: bulkPriceForm.activeOnly,
+    operatorId: bulkPriceForm.operatorId || undefined,
+    search: bulkPriceForm.search || undefined,
+  });
+
+  const previewBulkPriceUpdate = async () => {
+    try {
+      setBulkPriceLoading(true);
+      setBulkPriceError('');
+      const response = await fetch(`${API_BASE_URL}/routes/bulk-price/preview`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${localStorage.getItem('admin_token')}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(getBulkPricePayload()),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to preview fare update');
+      setBulkPreview(result);
+      setSelectedBulkRouteIds(Array.from(new Set(result.items.map((item: { routeId: string }) => item.routeId))));
+    } catch (error) {
+      setBulkPreview(null);
+      setBulkPriceError(error instanceof Error ? error.message : 'Unable to preview fare update');
+    } finally {
+      setBulkPriceLoading(false);
+    }
+  };
+
+  const applyBulkPriceUpdate = async () => {
+    if (!bulkPreview || selectedBulkRouteIds.length === 0) {
+      setBulkPriceError('Select at least one route before applying the update.');
+      return;
+    }
+    if (!window.confirm(`Apply this change to ${selectedBulkRouteIds.length} routes? Existing bookings will not change.`)) {
+      return;
+    }
+    try {
+      setBulkPriceLoading(true);
+      setBulkPriceError('');
+      const response = await fetch(`${API_BASE_URL}/routes/bulk-price/apply`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${localStorage.getItem('admin_token')}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ...getBulkPricePayload(), routeIds: selectedBulkRouteIds }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to apply fare update');
+      await fetchRoutes();
+      setShowBulkPriceModal(false);
+      setBulkPreview(null);
+    } catch (error) {
+      setBulkPriceError(error instanceof Error ? error.message : 'Unable to apply fare update');
+    } finally {
+      setBulkPriceLoading(false);
+    }
+  };
+
   const filteredRoutes = routes.filter(route =>
     route.origin.toLowerCase().includes(searchTerm.toLowerCase()) ||
     route.destination.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -330,6 +412,18 @@ const RouteManagement: React.FC = () => {
         >
           <Plus className="h-5 w-5" />
           <span>Add New Route</span>
+        </button>
+        <button
+          onClick={() => {
+            setBulkPriceError('');
+            setBulkPreview(null);
+            setSelectedBulkRouteIds([]);
+            setShowBulkPriceModal(true);
+          }}
+          className="border border-blue-600 text-blue-700 px-4 py-2 rounded-lg hover:bg-blue-50 transition-colors flex items-center space-x-2"
+        >
+          <SlidersHorizontal className="h-5 w-5" />
+          <span>Bulk update fares</span>
         </button>
       </div>
 
@@ -538,6 +632,150 @@ const RouteManagement: React.FC = () => {
       </div>
 
       {/* Add/Edit Modal */}
+      {showBulkPriceModal && (
+        <div className="fixed inset-0 bg-gray-600 bg-opacity-50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-lg p-6 w-full max-w-3xl max-h-[90vh] overflow-y-auto">
+            <h3 className="text-lg font-semibold text-gray-900">Bulk update route fares</h3>
+            <p className="text-sm text-gray-600 mt-1">
+              Preview the change before applying it. Existing bookings keep their purchased fare.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-5">
+              <label className="text-sm font-medium text-gray-700">
+                Adjustment
+                <select
+                  value={bulkPriceForm.adjustmentType}
+                  onChange={e => setBulkPriceForm({ ...bulkPriceForm, adjustmentType: e.target.value as 'fixed' | 'percentage' })}
+                  className="mt-1 w-full px-3 py-2 border border-gray-300 rounded-md"
+                >
+                  <option value="fixed">Add/subtract fixed UGX amount</option>
+                  <option value="percentage">Increase/decrease percentage</option>
+                </select>
+              </label>
+              <label className="text-sm font-medium text-gray-700">
+                Amount {bulkPriceForm.adjustmentType === 'fixed' ? '(UGX)' : '(%)'}
+                <input
+                  type="number"
+                  step="0.01"
+                  value={bulkPriceForm.adjustmentValue}
+                  onChange={e => setBulkPriceForm({ ...bulkPriceForm, adjustmentValue: e.target.value })}
+                  placeholder={bulkPriceForm.adjustmentType === 'fixed' ? 'e.g. 5000' : 'e.g. 10'}
+                  className="mt-1 w-full px-3 py-2 border border-gray-300 rounded-md"
+                />
+              </label>
+              <label className="text-sm font-medium text-gray-700">
+                Round to nearest (UGX)
+                <input
+                  type="number"
+                  min="1"
+                  value={bulkPriceForm.roundTo}
+                  onChange={e => setBulkPriceForm({ ...bulkPriceForm, roundTo: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 border border-gray-300 rounded-md"
+                />
+              </label>
+              <label className="text-sm font-medium text-gray-700">
+                Operator (optional)
+                <select
+                  value={bulkPriceForm.operatorId}
+                  onChange={e => setBulkPriceForm({ ...bulkPriceForm, operatorId: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 border border-gray-300 rounded-md"
+                >
+                  <option value="">All operators</option>
+                  {operators.map(operator => <option key={operator.id} value={operator.id}>{operator.companyName}</option>)}
+                </select>
+              </label>
+              <label className="text-sm font-medium text-gray-700 sm:col-span-2">
+                Route search (optional)
+                <input
+                  type="text"
+                  value={bulkPriceForm.search}
+                  onChange={e => setBulkPriceForm({ ...bulkPriceForm, search: e.target.value })}
+                  placeholder="Origin, destination, or via"
+                  className="mt-1 w-full px-3 py-2 border border-gray-300 rounded-md"
+                />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 mt-4 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                checked={bulkPriceForm.activeOnly}
+                onChange={e => setBulkPriceForm({ ...bulkPriceForm, activeOnly: e.target.checked })}
+              />
+              Update active routes only
+            </label>
+            {bulkPriceError && <div role="alert" className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{bulkPriceError}</div>}
+            {bulkPreview && (
+              <div className="mt-5 border rounded-md overflow-hidden">
+                <div className="bg-blue-50 px-4 py-3 text-sm font-medium text-blue-900">
+                  Preview: {bulkPreview.fareCount} fares across {bulkPreview.routeCount} routes
+                </div>
+                <div className="border-b bg-white px-4 py-3">
+                  <div className="flex items-center justify-between gap-3 mb-2">
+                    <p className="text-sm font-medium text-gray-800">
+                      Routes to update: {selectedBulkRouteIds.length} of {Array.from(new Set(bulkPreview.items.map(item => item.routeId))).length}
+                    </p>
+                    <div className="flex gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBulkRouteIds(Array.from(new Set(bulkPreview.items.map(item => item.routeId))))}
+                        className="text-blue-700 hover:underline"
+                      >
+                        Select all
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBulkRouteIds([])}
+                        className="text-gray-600 hover:underline"
+                      >
+                        Clear all
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
+                    {Array.from(new Map(bulkPreview.items.map(item => [item.routeId, item])).values()).map(item => (
+                      <label key={item.routeId} className="flex items-start gap-2 rounded border border-gray-200 px-2 py-2 text-sm hover:bg-gray-50">
+                        <input
+                          type="checkbox"
+                          checked={selectedBulkRouteIds.includes(item.routeId)}
+                          onChange={event => setSelectedBulkRouteIds(current => event.target.checked
+                            ? [...current, item.routeId]
+                            : current.filter(routeId => routeId !== item.routeId))}
+                          className="mt-1"
+                        />
+                        <span>
+                          <span className="block text-gray-900">{item.route}</span>
+                          <span className="block text-xs text-gray-500">{item.operator}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                <div className="max-h-64 overflow-y-auto">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50"><tr><th className="px-3 py-2 text-left">Route</th><th className="px-3 py-2 text-left">Class</th><th className="px-3 py-2 text-right">Before</th><th className="px-3 py-2 text-right">After</th></tr></thead>
+                    <tbody>
+                      {bulkPreview.items.filter(item => selectedBulkRouteIds.includes(item.routeId)).slice(0, 100).map((item, index) => (
+                        <tr key={`${item.route}-${item.serviceClass}-${index}`} className="border-t">
+                          <td className="px-3 py-2">{item.route}<div className="text-xs text-gray-500">{item.operator}</div></td>
+                          <td className="px-3 py-2">{item.serviceClass}</td>
+                          <td className="px-3 py-2 text-right">UGX {item.beforeFare.toLocaleString()}</td>
+                          <td className="px-3 py-2 text-right font-semibold">UGX {item.afterFare.toLocaleString()}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {bulkPreview.items.filter(item => selectedBulkRouteIds.includes(item.routeId)).length > 100 && <p className="px-3 py-2 text-xs text-gray-500">Showing first 100 selected fares only.</p>}
+              </div>
+            )}
+            <div className="flex justify-end gap-3 pt-5">
+              <button type="button" onClick={() => { setShowBulkPriceModal(false); setBulkPreview(null); setSelectedBulkRouteIds([]); }} className="px-4 py-2 text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-md">Cancel</button>
+              <button type="button" disabled={bulkPriceLoading} onClick={previewBulkPriceUpdate} className="px-4 py-2 border border-blue-600 text-blue-700 hover:bg-blue-50 rounded-md">{bulkPriceLoading ? 'Working...' : 'Preview change'}</button>
+              <button type="button" disabled={!bulkPreview || selectedBulkRouteIds.length === 0 || bulkPriceLoading} onClick={applyBulkPriceUpdate} className="px-4 py-2 bg-blue-600 text-white hover:bg-blue-700 disabled:bg-gray-300 rounded-md">Apply update</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showAddModal && (
         <div className="fixed inset-0 bg-gray-600 bg-opacity-50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-lg p-6 w-full max-w-md">

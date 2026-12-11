@@ -47,6 +47,11 @@ export class SMSService {
         return;
       }
 
+      if (!/^AC[a-zA-Z0-9]+$/.test(accountSid)) {
+        console.warn('Twilio account SID is invalid. SMS service will be disabled.');
+        return;
+      }
+
       this.client = twilio(accountSid, authToken);
       this.isConfigured = true;
       console.log('✅ Twilio SMS service initialized successfully');

@@ -22,7 +22,8 @@
       "infoPlist": {
         "NSCameraUsageDescription": "This app uses the camera to scan QR codes for ticket verification",
         "NSLocationWhenInUseUsageDescription": "This app uses your location to show nearby bus stops and routes",
-        "NSPhotoLibraryUsageDescription": "This app needs access to your photo library to upload profile pictures"
+        "NSPhotoLibraryUsageDescription": "This app needs access to your photo library to upload profile pictures",
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {

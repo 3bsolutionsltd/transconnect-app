@@ -109,6 +109,11 @@ docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
     exec -T backend_staging npx prisma migrate deploy
 info "Migrations applied"
 
+# Fail the deployment if the running database still lacks columns required by
+# the current booking/ticket runtime.
+docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+    exec -T backend_staging node scripts/verify-required-schema.js
+
 # ── Smoke test ────────────────────────────────────────────────
 section "Smoke test"
 HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5001/health || echo "000")

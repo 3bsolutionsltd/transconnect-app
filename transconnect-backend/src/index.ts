@@ -396,7 +396,7 @@ async function deployMigrations() {
       }
     } catch (error) {
       console.error('❌ Migration deployment failed:', error);
-      // Don't exit - let the server start anyway in case migrations aren't needed
+      throw error;
     }
   }
 }

@@ -128,6 +128,7 @@ model User {
   bookingAssignmentsMade           BookingAssignment[]         @relation("BookingAssignmentsMade")
   bookingLedgerEntries             BookingLedgerEntry[]        @relation("BookingLedgerActor")
   bookingFollowUpsOwned            BookingFollowUp[]           @relation("BookingFollowUpOwner")
+  routePriceChangeAudits           RoutePriceChangeAudit[]
   ticketOwnershipTransfersSent     TicketOwnershipTransfer[]   @relation("TicketOwnershipTransferSender")
   ticketOwnershipTransfersReceived TicketOwnershipTransfer[]   @relation("TicketOwnershipTransferRecipient")
 
@@ -276,6 +277,7 @@ model Route {
   segments          RouteSegment[] // NEW: Segment-based pricing
   serviceClasses    RouteServiceClass[]
   serviceClassSeats RouteServiceClassSeat[]
+  priceChangeAudits RoutePriceChangeAudit[]
   transfersFrom     BookingTransfer[]       @relation("TransferFromRoute")
   transfersTo       BookingTransfer[]       @relation("TransferToRoute")
   seatHistoryOld    BookingSeatHistory[]    @relation("HistoryOldRoute")
@@ -295,10 +297,32 @@ model RouteServiceClass {
   route    Route                   @relation(fields: [routeId], references: [id], onDelete: Cascade)
   seats    RouteServiceClassSeat[]
   bookings Booking[]
+  priceChangeAudits RoutePriceChangeAudit[]
 
   @@unique([routeId, name])
   @@index([routeId])
   @@map("route_service_classes")
+}
+
+model RoutePriceChangeAudit {
+  id              String   @id @default(cuid())
+  batchId         String   @map("batch_id")
+  routeId         String   @map("route_id")
+  serviceClassId  String?  @map("service_class_id")
+  actorUserId     String   @map("actor_user_id")
+  adjustmentType  String   @map("adjustment_type")
+  adjustmentValue Float    @map("adjustment_value")
+  beforeFare      Float    @map("before_fare")
+  afterFare       Float    @map("after_fare")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  route        Route              @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  serviceClass RouteServiceClass? @relation(fields: [serviceClassId], references: [id], onDelete: SetNull)
+  actorUser    User               @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([batchId])
+  @@index([routeId, createdAt])
+  @@map("route_price_change_audits")
 }
 
 model RouteServiceClassSeat {
