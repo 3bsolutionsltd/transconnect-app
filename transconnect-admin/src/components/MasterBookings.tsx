@@ -89,12 +89,17 @@ export default function MasterBookings() {
 
   const fetchOperators = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/operators`, {
+      const res = await fetch(`${API_BASE_URL}/operators/field-ops/all`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
         const payload = await res.json();
-        setOperators(Array.isArray(payload) ? payload : (payload.operators || []));
+        const operatorList = (Array.isArray(payload) ? payload : (payload.operators || []))
+          .map((operator: any) => ({
+            ...operator,
+            approved: operator.approved ?? operator.status?.approved,
+          }));
+        setOperators(operatorList);
       }
     } catch {}
   }, [token]);
@@ -310,7 +315,9 @@ export default function MasterBookings() {
             className="text-sm border rounded-lg px-3 py-2">
             <option value="">All Operators</option>
             {operators.map((op: any) => (
-              <option key={op.id} value={op.id}>{op.companyName}</option>
+              <option key={op.id} value={op.id}>
+                {op.companyName}{op.approved ? '' : ' (Disabled)'}
+              </option>
             ))}
           </select>
 

@@ -123,11 +123,15 @@ jobs:
           port:            ${{ secrets.VPS_PORT }}
           timeout:         30s
           command_timeout: 40m
+          envs: EXPECTED_SHA
           script: |
             set -e
             cd /opt/transconnect/app
             git fetch --tags --force origin
-            git checkout ${{ steps.sha.outputs.ref }} 2>/dev/null || git checkout ${{ steps.sha.outputs.sha }}
+            git reset --hard HEAD
+            git clean -fd
+            git checkout --detach ${{ steps.sha.outputs.ref }}
+            git reset --hard ${{ github.sha }}
 
             BUILD_FLAG=""
             if [ "${{ github.event.inputs.force_build }}" = "true" ]; then
@@ -136,6 +140,8 @@ jobs:
 
             # Non-interactive deploy (skip confirmation prompt)
             SKIP_CONFIRM=1 bash transconnect-infra/scripts/deploy-production.sh $BUILD_FLAG
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
 
       - name: Create GitHub release (tag-based only)
         if: startsWith(github.ref, 'refs/tags/')

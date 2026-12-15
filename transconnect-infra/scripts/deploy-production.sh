@@ -22,6 +22,7 @@ ENV_FILE="/opt/transconnect/production/.env"
 BACKUP_DIR="/opt/transconnect/production/backups"
 FORCE_BUILD=false
 MIGRATE_ONLY=false
+EXPECTED_SHA="${EXPECTED_SHA:-}"
 
 for arg in "$@"; do
     [[ "$arg" == "--build"         ]] && FORCE_BUILD=true
@@ -46,12 +47,17 @@ if [[ "${SKIP_CONFIRM:-0}" != "1" ]]; then
     [[ "$CONFIRM" == "deploy production" ]] || error "Aborted."
 fi
 
-# ── Pull latest code ──────────────────────────────────────────
-section "Pulling latest code (main/master)"
+# ── Validate release checkout ─────────────────────────────────
+section "Validating release checkout"
 cd "$REPO_ROOT"
 git fetch origin --tags --force
-git pull origin master || git pull origin main || warn "Could not pull — working with local HEAD"
-GIT_SHA=$(git rev-parse --short HEAD)
+git diff --quiet || error "Production checkout has uncommitted changes."
+git diff --cached --quiet || error "Production checkout has staged changes."
+GIT_SHA_FULL=$(git rev-parse HEAD)
+if [[ -n "$EXPECTED_SHA" && "$GIT_SHA_FULL" != "$EXPECTED_SHA" ]]; then
+    error "Production checkout $GIT_SHA_FULL does not match expected release $EXPECTED_SHA."
+fi
+GIT_SHA=$(git rev-parse --short "$GIT_SHA_FULL")
 info "HEAD: $GIT_SHA"
 
 # ── Pre-deployment database backup ────────────────────────────
