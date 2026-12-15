@@ -1390,7 +1390,7 @@ router.post('/', [
       });
     }
 
-    const serviceClasses = route.serviceClasses.length > 0
+    const serviceClasses = (route.serviceClasses ?? []).length > 0
       ? route.serviceClasses.map((serviceClass) => ({
           id: serviceClass.id,
           name: serviceClass.name,
@@ -1644,8 +1644,8 @@ router.get('/route/:routeId/seats', async (req: Request, res: Response) => {
     const totalSeats = route.bus.capacity;
     const bookedSeats = route.bookings.map(booking => booking.seatNumber);
     const availableSeats: string[] = [];
-    const serviceClasses = route.serviceClasses.length > 0
-      ? route.serviceClasses.map((serviceClass) => ({
+    const serviceClasses = (route.serviceClasses ?? []).length > 0
+      ? (route.serviceClasses ?? []).map((serviceClass) => ({
           id: serviceClass.id,
           name: serviceClass.name,
           fullRouteFare: serviceClass.fullRouteFare,

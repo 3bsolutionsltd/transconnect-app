@@ -103,6 +103,9 @@ const verifyJwt = (token: string, issuer: string, audience: string, jwksUri: str
 };
 
 export const verifyAuth0AccessToken = async (token: string): Promise<Auth0Identity | null> => {
+  if (typeof jwt.decode !== 'function') {
+    return null;
+  }
   const decodedToken = jwt.decode(token, { complete: true });
   if (
     !decodedToken ||

@@ -51,6 +51,9 @@ export const mockPrisma = {
   rolePermission: {
     findMany: jest.fn(),
   },
+  bookingHoldPolicy: {
+    findUnique: jest.fn().mockResolvedValue(null),
+  },
 };
 
 // Test utilities

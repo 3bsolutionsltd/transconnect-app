@@ -48,7 +48,7 @@ const setAuthenticatedUser = async (req: AuthRequest, user: AuthenticatedDbUser)
   if (user.operatorUser?.active) {
     roles.add('OPERATOR');
   }
-  if (user.fieldOperatorScopes.length > 0) {
+  if (user.fieldOperatorScopes?.length > 0) {
     roles.add('OPERATOR_FIELD_OPERATOR');
   }
 

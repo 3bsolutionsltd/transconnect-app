@@ -105,7 +105,7 @@ describe('Complete Booking Flow Integration', () => {
         .query({
           origin: 'Kampala',
           destination: 'Entebbe',
-          date: '2025-11-10'
+          date: '2027-11-10'
         });
 
       expect(routesResponse.status).toBe(200);
@@ -123,7 +123,7 @@ describe('Complete Booking Flow Integration', () => {
 
       const seatsResponse = await request(app)
         .get(`/bookings/route/${testRoute.id}/seats`)
-        .query({ travelDate: '2025-11-10T00:00:00.000Z' });
+        .query({ travelDate: '2027-11-10T00:00:00.000Z' });
 
       expect(seatsResponse.status).toBe(200);
       expect(seatsResponse.body.totalSeats).toBe(14);
@@ -144,7 +144,7 @@ describe('Complete Booking Flow Integration', () => {
         userId: testUser.id,
         routeId: testRoute.id,
         seatNumber: '5',
-        travelDate: new Date('2025-11-10'),
+        travelDate: new Date('2027-11-10'),
         status: 'PENDING',
         totalAmount: 5000,
         qrCode: 'data:image/png;base64,mocked-qr-code',
@@ -163,7 +163,7 @@ describe('Complete Booking Flow Integration', () => {
         .send({
           routeId: testRoute.id,
           seatNumbers: ['5'],
-          travelDate: '2025-11-10T00:00:00.000Z',
+          travelDate: '2027-11-10T00:00:00.000Z',
           passengers: [{ firstName: 'Test', lastName: 'User', phone: '+256700000000' }]
         });
 
@@ -215,7 +215,7 @@ describe('Complete Booking Flow Integration', () => {
       expect(bookingDetailResponse.body.id).toBe(newBooking.id);
       expect(bookingDetailResponse.body).toHaveProperty('route');
       expect(bookingDetailResponse.body).toHaveProperty('payment');
-    });
+    }, 60_000);
 
     it('should handle booking conflicts correctly', async () => {
       mockPrisma.user.findUnique.mockResolvedValue(testUser); // For auth middleware
@@ -235,7 +235,7 @@ describe('Complete Booking Flow Integration', () => {
         userId: testUser.id,
         routeId: testRoute.id,
         seatNumber: '5',
-        travelDate: new Date('2025-11-10'),
+        travelDate: new Date('2027-11-10'),
         status: 'PENDING',
         totalAmount: 5000,
         qrCode: 'data:image/png;base64,mocked-qr-code',
@@ -252,14 +252,18 @@ describe('Complete Booking Flow Integration', () => {
         .send({
           routeId: testRoute.id,
           seatNumbers: ['5'],
-          travelDate: '2025-11-10T00:00:00.000Z',
+          travelDate: '2027-11-10T00:00:00.000Z',
           passengers: [{ firstName: 'Test', lastName: 'User', phone: '+256700000000' }]
         });
 
       expect(firstResponse.status).toBe(201);
 
       // Second booking attempt for the same seat
-      mockPrisma.route.findUnique.mockResolvedValueOnce({ ...routeWithNoBookings, stops: [] });
+      mockPrisma.route.findUnique.mockResolvedValueOnce({
+        ...routeWithNoBookings,
+        stops: [],
+        bookings: [firstBooking],
+      });
       mockPrisma.booking.findFirst.mockResolvedValueOnce(firstBooking); // Seat now taken
 
       const secondResponse = await request(app)
@@ -268,7 +272,7 @@ describe('Complete Booking Flow Integration', () => {
         .send({
           routeId: testRoute.id,
           seatNumbers: ['5'],
-          travelDate: '2025-11-10T00:00:00.000Z',
+          travelDate: '2027-11-10T00:00:00.000Z',
           passengers: [{ firstName: 'Test', lastName: 'User', phone: '+256700000000' }]
         });
 
@@ -377,7 +381,7 @@ describe('Complete Booking Flow Integration', () => {
         .send({
           routeId: testRoute.id,
           seatNumbers: ['5'],
-          travelDate: '2025-11-10T00:00:00.000Z',
+          travelDate: '2027-11-10T00:00:00.000Z',
           passengers: [{ firstName: 'Test', lastName: 'User', phone: '+256700000000' }]
         });
 

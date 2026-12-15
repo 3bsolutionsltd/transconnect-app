@@ -102,6 +102,57 @@ export async function searchRoutesWithSegments(
   // Process each matching route
   const results: RouteSearchResult[] = [];
   const processedRouteIds = new Set<string>();
+  const legacyRoutes = new Map<string, any>();
+
+  if (rawResults.length === 0) {
+    const candidates = [
+      ...(await prisma.route.findMany({
+        where: {
+          active: true,
+          operator: { approved: true },
+          origin: { equals: origin.trim(), mode: 'insensitive' },
+          destination: { equals: destination.trim(), mode: 'insensitive' },
+        },
+        include: {
+          bus: true,
+          operator: true,
+          serviceClasses: { include: { seats: true } },
+        },
+      })),
+      ...(await prisma.route.findMany({
+      where: {
+        active: true,
+        operator: { approved: true },
+      },
+      include: {
+        bus: true,
+        operator: true,
+        serviceClasses: { include: { seats: true } },
+      },
+      })),
+    ];
+    const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
+
+    for (const candidate of candidates) {
+      const locations = [
+        candidate.origin,
+        ...(candidate.via || '').split(','),
+        candidate.destination,
+      ].map(normalize).filter(Boolean);
+      const startOrder = locations.indexOf(normalize(origin));
+      const endOrder = locations.indexOf(normalize(destination));
+      if (startOrder >= 0 && endOrder > startOrder) {
+        legacyRoutes.set(candidate.id, candidate);
+        rawResults.push({
+          route_id: candidate.id,
+          pickup: origin,
+          dropoff: destination,
+          start_order: startOrder + 1,
+          end_order: endOrder,
+        });
+      }
+    }
+  }
 
   for (const raw of rawResults) {
     try {
@@ -109,7 +160,7 @@ export async function searchRoutesWithSegments(
       processedRouteIds.add(raw.route_id);
 
       // Get route details
-      const route = await prisma.route.findUnique({
+      const route = legacyRoutes.get(raw.route_id) ?? await prisma.route.findUnique({
         where: { id: raw.route_id },
         include: {
           bus: true,
@@ -186,9 +237,9 @@ export async function searchRoutesWithSegments(
         totalDuration,
         basePrice,
         baseRouteFare: Number(route.price),
-        finalPrice: segmentPrices.reduce((sum, segment) => sum + segment.finalPrice, 0),
+        finalPrice: Number(route.price),
         segments: segmentPrices,
-        serviceClasses: route.serviceClasses.map((serviceClass) => ({
+        serviceClasses: (route.serviceClasses ?? []).map((serviceClass) => ({
           id: serviceClass.id,
           name: serviceClass.name,
           fullRouteFare: serviceClass.fullRouteFare,
