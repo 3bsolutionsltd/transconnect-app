@@ -445,7 +445,7 @@ router.put('/:id', authenticateToken, async (req: Request, res: Response) => {
   }
 });
 
-// Delete operator (Admin only)
+// Disable operator (Admin only). Operators and their history are retained.
 router.delete('/:id', authenticateToken, async (req: Request, res: Response) => {
   try {
     const userRole = (req as any).user.role;
@@ -457,30 +457,21 @@ router.delete('/:id', authenticateToken, async (req: Request, res: Response) => 
     
     const { id } = req.params;
 
-    // Get the operator with user info
-    const operator = await prisma.operator.findUnique({
-      where: { id: id },
-      include: { user: true }
-    });
+    const operator = await prisma.operator.findUnique({ where: { id } });
 
     if (!operator) {
       return res.status(404).json({ error: 'Operator not found' });
     }
 
-    // Delete operator first (due to foreign key constraint)
-    await prisma.operator.delete({
-      where: { id: id }
+    await prisma.operator.update({
+      where: { id },
+      data: { approved: false },
     });
 
-    // Then delete the associated user
-    await prisma.user.delete({
-      where: { id: operator.userId }
-    });
-
-    res.json({ message: 'Operator deleted successfully' });
+    res.json({ message: 'Operator disabled successfully', operatorId: id });
   } catch (error) {
-    console.error('Error deleting operator:', error);
-    res.status(500).json({ error: 'Failed to delete operator' });
+    console.error('Error disabling operator:', error);
+    res.status(500).json({ error: 'Failed to disable operator' });
   }
 });
 

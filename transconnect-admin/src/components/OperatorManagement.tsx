@@ -243,9 +243,9 @@ const OperatorManagement: React.FC = () => {
     }
   };
 
-  const deleteOperator = async (operatorId: string) => {
+  const disableOperator = async (operatorId: string) => {
     // eslint-disable-next-line no-restricted-globals
-    if (!confirm('Are you sure you want to delete this operator? This action cannot be undone.')) {
+    if (!confirm('Disable this operator? Their routes will no longer be available for new bookings, but their account and booking history will be retained.')) {
       return;
     }
 
@@ -263,11 +263,11 @@ const OperatorManagement: React.FC = () => {
         await fetchOperators();
       } else {
         const error = await response.json();
-        alert(error.error || 'Failed to delete operator');
+        alert(error.error || 'Failed to disable operator');
       }
     } catch (error) {
-      console.error('Error deleting operator:', error);
-      alert('Failed to delete operator');
+      console.error('Error disabling operator:', error);
+      alert('Failed to disable operator');
     }
   };
 
@@ -811,9 +811,9 @@ const OperatorManagement: React.FC = () => {
                           <Edit className="h-4 w-4" />
                         </button>
                         <button
-                          onClick={() => deleteOperator(operator.id)}
+                          onClick={() => disableOperator(operator.id)}
                           className="text-red-600 hover:text-red-800 transition-colors p-1"
-                          title="Delete operator"
+                          title="Disable operator"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>

@@ -100,7 +100,7 @@ export default function MasterBookings() {
 
   const fetchOperators = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/operators`, {
+      const res = await fetch(`${API_BASE_URL}/operators/admin/all`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -437,7 +437,9 @@ export default function MasterBookings() {
             className="text-sm border rounded-lg px-3 py-2">
             <option value="">All Operators</option>
             {operators.map((op: any) => (
-              <option key={op.id} value={op.id}>{op.companyName}</option>
+              <option key={op.id} value={op.id}>
+                {op.companyName}{op.approved ? '' : ' (Disabled)'}
+              </option>
             ))}
           </select>
 
