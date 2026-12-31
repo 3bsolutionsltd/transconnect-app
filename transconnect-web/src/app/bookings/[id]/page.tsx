@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { isAxiosError } from 'axios';
 import { useRouter, useParams } from 'next/navigation';
 import Header from '@/components/Header';
 import PortalFooter from '@/components/PortalFooter';
@@ -9,7 +10,8 @@ import Link from 'next/link';
 import { Container, StyledCard, Badge } from '@/components/styled';
 import TransConnectLogo from '@/components/branding/TransConnectLogo';
 import OperatorLogoBadge from '@/components/branding/OperatorLogoBadge';
-import { paymentApi } from '@/lib/api';
+import { useAuth } from '@/contexts/AuthContext';
+import { api, paymentApi } from '@/lib/api';
 
 interface BookingDetails {
   id: string;
@@ -76,6 +78,7 @@ interface PaymentQuote {
 export default function BookingDetailsPage() {
   const params = useParams();
   const router = useRouter();
+  const { isAuthenticated, loading: authLoading } = useAuth();
   const [booking, setBooking] = useState<BookingDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -129,10 +132,6 @@ export default function BookingDetailsPage() {
   };
 
   useEffect(() => {
-    fetchBookingDetails();
-  }, [bookingId]);
-
-  useEffect(() => {
     if (!booking || booking.status !== 'PENDING' || activePayment?.status === 'COMPLETED') {
       setPaymentQuote(null);
       setQuoteError(null);
@@ -166,39 +165,34 @@ export default function BookingDetailsPage() {
     };
   }, [booking, activePayment?.status, paymentMethod, quoteAttempt]);
 
-  const fetchBookingDetails = async () => {
+  const fetchBookingDetails = useCallback(async () => {
     try {
-      const token = localStorage.getItem('token');
-      if (!token) {
-        router.push('/login');
-        return;
+      const response = await api.get<BookingDetails>(`/bookings/${bookingId}`);
+      setBooking(response.data);
+    } catch (err: unknown) {
+      if (isAxiosError<{ error?: string }>(err)) {
+        if (err.response?.status === 401) {
+          router.replace('/login');
+          return;
+        }
+        setError(err.response?.data?.error || err.message || 'Failed to load booking details');
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to load booking details');
       }
-
-      const apiBase = process.env.NEXT_PUBLIC_API_URL || '/api';
-      const response = await fetch(`${apiBase}/bookings/${bookingId}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (response.status === 401) {
-        router.push('/login');
-        return;
-      }
-
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.error || `Error ${response.status}`);
-      }
-
-      setBooking(await response.json());
-    } catch (err: any) {
-      setError(err.message || 'Failed to load booking details');
     } finally {
       setLoading(false);
     }
-  };
+  }, [bookingId, router]);
+
+  useEffect(() => {
+    if (authLoading) return;
+    if (!isAuthenticated) {
+      router.replace('/login');
+      return;
+    }
+
+    void fetchBookingDetails();
+  }, [authLoading, fetchBookingDetails, isAuthenticated, router]);
 
   if (loading) {
     return (

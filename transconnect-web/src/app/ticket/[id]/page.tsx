@@ -4,6 +4,7 @@ export const dynamic = 'force-dynamic';
 
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
+import { isAxiosError } from 'axios';
 import Link from 'next/link';
 import { Bus, Calendar, Clock, MapPin, QrCode, User } from 'lucide-react';
 import Header from '@/components/Header';
@@ -11,6 +12,8 @@ import { Badge, Container, Section, StyledCard } from '@/components/styled';
 import PortalFooter from '@/components/PortalFooter';
 import TransConnectLogo from '@/components/branding/TransConnectLogo';
 import OperatorLogoBadge from '@/components/branding/OperatorLogoBadge';
+import { useAuth } from '@/contexts/AuthContext';
+import { api } from '@/lib/api';
 import { fetchCustomerCommunicationInfo, getWhatsAppUrl, type CustomerCommunicationInfo } from '@/lib/customerCommunications';
 
 interface TicketInfo {
@@ -44,6 +47,7 @@ interface TicketInfo {
 export default function PublicTicketPage() {
   const params = useParams();
   const bookingId = params?.id as string;
+  const { isAuthenticated, loading: authLoading } = useAuth();
   const [ticket, setTicket] = useState<TicketInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -83,31 +87,30 @@ export default function PublicTicketPage() {
   };
 
   useEffect(() => {
-    if (!bookingId) return;
+    if (authLoading || !bookingId) return;
+    if (!isAuthenticated) {
+      setError('Sign in to view your tickets');
+      setLoading(false);
+      return;
+    }
 
     const fetchTicket = async () => {
       try {
-        const apiBase = process.env.NEXT_PUBLIC_API_URL || '/api';
-        const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-        const res = await fetch(`${apiBase}/bookings/${bookingId}`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body.error || `Error ${res.status}`);
+        const response = await api.get<TicketInfo>(`/bookings/${bookingId}`);
+        setTicket(response.data);
+      } catch (error: unknown) {
+        if (isAxiosError<{ error?: string }>(error)) {
+          setError(error.response?.data?.error || error.message || 'Ticket not found');
+        } else {
+          setError(error instanceof Error ? error.message : 'Ticket not found');
         }
-
-        setTicket(await res.json());
-      } catch (e: any) {
-        setError(e.message || 'Ticket not found');
       } finally {
         setLoading(false);
       }
     };
 
-    fetchTicket();
-  }, [bookingId]);
+    void fetchTicket();
+  }, [authLoading, bookingId, isAuthenticated]);
 
   useEffect(() => {
     if (!ticket) return;
