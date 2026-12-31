@@ -67,16 +67,13 @@ export default function LoginPage() {
             <p className="text-[#89a0bf]">Enter your credentials to access your bookings and tickets.</p>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 mb-4">
+          <div className="grid grid-cols-1 gap-3 mb-4">
             <a
               href={getGoogleLoginUrl()}
               className="tc-social-btn"
             >
               Continue with Google
             </a>
-            <button type="button" className="tc-social-btn" disabled title="Facebook sign-in is not configured">
-              Facebook (unavailable)
-            </button>
           </div>
 
           <div className="tc-auth-separator"><span>or sign in with email</span></div>
