@@ -130,7 +130,7 @@ jobs:
             git fetch --tags --force origin
             git reset --hard HEAD
             git clean -fd
-            git checkout --detach ${{ steps.sha.outputs.ref }}
+            git checkout --detach "${{ github.sha }}"
             git reset --hard ${{ github.sha }}
 
             BUILD_FLAG=""
