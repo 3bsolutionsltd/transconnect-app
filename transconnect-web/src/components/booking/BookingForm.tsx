@@ -6,7 +6,7 @@ import { createBooking } from '../../lib/api';
 import { createBookingPaymentUrl } from '@/lib/bookingPaymentNavigation';
 import { useAuth } from '@/contexts/AuthContext';
 import { useNotificationService } from '@/lib/notificationService';
-import StopSelector from './StopSelector';
+import StopSelector, { type FareCalculationStatus } from './StopSelector';
 import {
   calculateServiceClassFare,
   RouteServiceClassOption,
@@ -45,12 +45,17 @@ export default function BookingForm({
   const [boardingStop, setBoardingStop] = useState<string>('');
   const [alightingStop, setAlightingStop] = useState<string>('');
   const [dynamicPrice, setDynamicPrice] = useState<number>(price);
+  const [fareStatus, setFareStatus] = useState<FareCalculationStatus>('idle');
   
   const { user, isAuthenticated } = useAuth();
   const notificationService = useNotificationService();
   const router = useRouter();
+  const hasPartialJourney = Boolean(boardingStop) !== Boolean(alightingStop);
+  const hasCompleteJourney = Boolean(boardingStop && alightingStop);
+  const journeyFareReady = !boardingStop && !alightingStop
+    || (hasCompleteJourney && fareStatus === 'ready' && dynamicPrice > 0);
   const baseSegmentFare = boardingStop && alightingStop
-    ? dynamicPrice
+    ? (fareStatus === 'ready' ? dynamicPrice : 0)
     : boardingStop || alightingStop ? 0 : price;
 
   const getServiceClassForSeat = (seatNumber: string) =>
@@ -62,6 +67,20 @@ export default function BookingForm({
       ? calculateServiceClassFare(baseSegmentFare, price, serviceClass.fullRouteFare)
       : baseSegmentFare;
   };
+
+  const selectedServiceClass = selectedSeats.length > 0
+    ? getServiceClassForSeat(selectedSeats[0])
+    : serviceClasses[0];
+  const journeyFare = selectedSeats.length > 0
+    ? getSeatFare(selectedSeats[0])
+    : selectedServiceClass
+      ? calculateServiceClassFare(baseSegmentFare, price, selectedServiceClass.fullRouteFare)
+      : baseSegmentFare;
+  const fareStatusMessage = hasPartialJourney
+    ? 'Select both journey stops'
+    : fareStatus === 'error'
+      ? 'Fare unavailable'
+      : 'Calculating fare...';
 
   // Initialize passenger details when seats change
   React.useEffect(() => {
@@ -84,10 +103,16 @@ export default function BookingForm({
     return selectedSeats.reduce((total, seatNumber) => total + getSeatFare(seatNumber), 0);
   };
 
-  const handleStopsSelected = useCallback((boarding: string, alighting: string, calculatedPrice: number) => {
+  const handleStopsSelected = useCallback((
+    boarding: string,
+    alighting: string,
+    calculatedPrice: number,
+    status: FareCalculationStatus
+  ) => {
     setBoardingStop(boarding);
     setAlightingStop(alighting);
     setDynamicPrice(calculatedPrice);
+    setFareStatus(status);
     setShowConfirmation(false);
   }, []);
 
@@ -110,7 +135,7 @@ export default function BookingForm({
       return 'Please select both a boarding point and a destination point';
     }
 
-    if (boardingStop && alightingStop && dynamicPrice <= 0) {
+    if (boardingStop && alightingStop && (fareStatus !== 'ready' || dynamicPrice <= 0)) {
       return 'The fare for this journey is not available yet. Please try selecting the journey again.';
     }
 
@@ -264,10 +289,13 @@ export default function BookingForm({
               <div className="text-sm text-green-700 space-y-1">
                 <p><span className="font-medium">From:</span> {boardingStop}</p>
                 <p><span className="font-medium">To:</span> {alightingStop}</p>
-                <p><span className="font-medium">Price per seat:</span> UGX {dynamicPrice.toLocaleString()} 
-                  {dynamicPrice !== price && (
+                <p><span className="font-medium">
+                  Price per seat{selectedServiceClass ? ` (${selectedServiceClass.name})` : ''}:
+                </span>{' '}
+                  {journeyFareReady ? `UGX ${journeyFare.toLocaleString()}` : fareStatusMessage}
+                  {journeyFareReady && journeyFare !== price && (
                     <span className="text-green-600 ml-2">
-                      (Save UGX {(price - dynamicPrice).toLocaleString()})
+                      (Full-route fare: UGX {selectedServiceClass?.fullRouteFare.toLocaleString() || price.toLocaleString()})
                     </span>
                   )}
                 </p>
@@ -294,7 +322,9 @@ export default function BookingForm({
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
-                      <p className="text-sm font-semibold text-gray-900">UGX {getSeatFare(seat).toLocaleString()}</p>
+                      <p className="text-sm font-semibold text-gray-900">
+                        {journeyFareReady ? `UGX ${getSeatFare(seat).toLocaleString()}` : fareStatusMessage}
+                      </p>
                       <p className="text-xs text-gray-500">per ticket</p>
                     </div>
                   </div>
@@ -378,8 +408,8 @@ export default function BookingForm({
                     Seat {seat} · {getServiceClassForSeat(seat)?.name || 'Standard'} - {passengerDetails[index]?.name || 'Passenger ' + (index + 1)}
                   </span>
                   <span className="font-medium">
-                    UGX {getSeatFare(seat).toLocaleString()}
-                    {getSeatFare(seat) !== price && (
+                    {journeyFareReady ? `UGX ${getSeatFare(seat).toLocaleString()}` : fareStatusMessage}
+                    {journeyFareReady && getSeatFare(seat) !== price && (
                       <span className="text-green-600 text-xs ml-1">
                         (Class full-route: UGX {getServiceClassForSeat(seat)?.fullRouteFare.toLocaleString() || price.toLocaleString()})
                       </span>
@@ -393,7 +423,7 @@ export default function BookingForm({
                     Total ({selectedSeats.length} {selectedSeats.length === 1 ? 'seat' : 'seats'})
                   </span>
                   <span className="text-lg font-semibold text-gray-900">
-                    UGX {calculateTotal().toLocaleString()}
+                    {journeyFareReady ? `UGX ${calculateTotal().toLocaleString()}` : fareStatusMessage}
                   </span>
                 </div>
               </div>
@@ -452,11 +482,16 @@ export default function BookingForm({
 
         <button 
           type="submit"
-          disabled={loading || !isAuthenticated || selectedSeats.length === 0 || !travelDate} 
+          disabled={
+            loading || !isAuthenticated || selectedSeats.length === 0 || !travelDate ||
+            hasPartialJourney || !journeyFareReady
+          }
           className="btn-primary w-full text-lg"
         >
           {selectedSeats.length > 0 ? (
-            `Review Booking Details - UGX ${calculateTotal().toLocaleString()}`
+            journeyFareReady
+              ? `Review Booking Details - UGX ${calculateTotal().toLocaleString()}`
+              : `Review Booking Details - ${fareStatusMessage}`
           ) : (
             'Select Seats to Continue'
           )}

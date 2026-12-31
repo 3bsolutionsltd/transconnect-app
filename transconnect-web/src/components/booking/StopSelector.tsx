@@ -13,8 +13,15 @@ interface RouteStop {
 
 interface StopSelectorProps {
   routeId: string;
-  onStopsSelected: (boardingStop: string, alightingStop: string, price: number) => void;
+  onStopsSelected: (
+    boardingStop: string,
+    alightingStop: string,
+    price: number,
+    status: FareCalculationStatus
+  ) => void;
 }
+
+export type FareCalculationStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 function getErrorMessage(error: unknown, fallback: string) {
   if (axios.isAxiosError<{ error?: string; message?: string }>(error)) {
@@ -48,7 +55,7 @@ const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected })
       setSelectedBoarding('');
       setSelectedAlighting('');
       setCalculatedPrice(0);
-      onStopsSelected('', '', 0);
+      onStopsSelected('', '', 0, 'idle');
       try {
         const response = await api.get(`/routes/${routeId}/stops`);
         if (!Array.isArray(response.data) || response.data.length < 2) {
@@ -81,13 +88,14 @@ const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected })
         setCalculatedPrice(0);
         setPriceError('');
         setLoadingPrice(false);
+        onStopsSelected(selectedBoarding, selectedAlighting, 0, 'idle');
         return;
       }
 
       setLoadingPrice(true);
       setCalculatedPrice(0);
       setPriceError('');
-      onStopsSelected(selectedBoarding, selectedAlighting, 0);
+      onStopsSelected(selectedBoarding, selectedAlighting, 0, 'loading');
       try {
         const response = await api.get(`/routes/${routeId}/stops/calculate-price`, {
           params: {
@@ -102,11 +110,11 @@ const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected })
         }
         if (!active) return;
         setCalculatedPrice(price);
-        onStopsSelected(selectedBoarding, selectedAlighting, price);
+        onStopsSelected(selectedBoarding, selectedAlighting, price, 'ready');
       } catch (error) {
         if (active) {
           setPriceError(getErrorMessage(error, 'Could not calculate the configured fare. Please try again.'));
-          onStopsSelected(selectedBoarding, selectedAlighting, 0);
+          onStopsSelected(selectedBoarding, selectedAlighting, 0, 'error');
         }
       } finally {
         if (active) setLoadingPrice(false);
@@ -138,7 +146,7 @@ const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected })
             setSelectedAlighting('');
             setCalculatedPrice(0);
             setPriceError('');
-            onStopsSelected(boarding, '', 0);
+            onStopsSelected(boarding, '', 0, 'idle');
           }}
           disabled={loadingStops || boardingStops.length === 0}
           className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-100"
@@ -167,7 +175,12 @@ const StopSelector: React.FC<StopSelectorProps> = ({ routeId, onStopsSelected })
             setSelectedAlighting(alighting);
             setCalculatedPrice(0);
             setPriceError('');
-            onStopsSelected(selectedBoarding, alighting, 0);
+            onStopsSelected(
+              selectedBoarding,
+              alighting,
+              0,
+              alighting ? 'loading' : 'idle'
+            );
           }}
           disabled={!selectedBoarding || loadingStops || loadingPrice}
           className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-100"
