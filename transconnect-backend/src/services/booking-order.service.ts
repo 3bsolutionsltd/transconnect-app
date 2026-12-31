@@ -1,6 +1,9 @@
 import { BookingLegType, Prisma } from '@prisma/client';
 import QRCode from 'qrcode';
-import { calculateClassFare } from './routeServiceClass.service';
+import {
+  calculateClassFare,
+  normalizeDefaultServiceClassFare,
+} from './routeServiceClass.service';
 import {
   calculateOnlineHoldDeadline,
   getBookingHoldTiers,
@@ -29,6 +32,7 @@ interface PreparedLeg {
     origin: string;
     destination: string;
     price: number;
+    serviceClass?: string | null;
     departureTime: string;
     active: boolean;
     bus: { capacity: number };
@@ -133,8 +137,13 @@ async function prepareLeg(
   }
 
   const bookedSeats = new Set(route.bookings.map((booking) => booking.seatNumber));
-  const classes = route.serviceClasses.length > 0
-    ? route.serviceClasses.map((serviceClass) => ({
+  const normalizedServiceClasses = normalizeDefaultServiceClassFare(
+    route.serviceClasses,
+    route.serviceClass,
+    Number(route.price)
+  );
+  const classes = normalizedServiceClasses.length > 0
+    ? normalizedServiceClasses.map((serviceClass) => ({
         id: serviceClass.id,
         name: serviceClass.name,
         fullRouteFare: serviceClass.fullRouteFare,

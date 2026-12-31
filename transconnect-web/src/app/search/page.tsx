@@ -9,7 +9,7 @@ import { Bus as BusIcon, Clock, MapPin, Search, Star, Users } from 'lucide-react
 import { useSearchParams } from 'next/navigation';
 import { Section, Container, StyledCard, StyledButton } from '@/components/styled';
 import OperatorLogoBadge from '@/components/branding/OperatorLogoBadge';
-import { calculateServiceClassFare } from '@/lib/routeServiceClassPricing';
+import { getServiceClassFares } from '@/lib/routeServiceClassPricing';
 
 function formatArrivalTime(departureTime: unknown, durationMinutes: unknown): string {
   if (typeof departureTime !== 'string' || !departureTime.trim()) return 'Not available';
@@ -47,36 +47,8 @@ function dateOffset(dateValue: string, days: number): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-function getTicketClassFares(route: any): Array<{ name: string; fare: number }> {
-  const segmentFare = Number(route?.price);
-  const baseRouteFare = Number(route?.baseRouteFare ?? route?.price);
-  if (!Number.isFinite(segmentFare) || !Number.isFinite(baseRouteFare)) return [];
-
-  const classes = Array.isArray(route?.serviceClasses) && route.serviceClasses.length > 0
-    ? route.serviceClasses
-    : [{
-        name: route?.serviceClass || 'Standard',
-        fullRouteFare: baseRouteFare,
-      }];
-
-  return classes
-    .map((serviceClass: any) => ({
-      name: String(serviceClass?.name || route?.serviceClass || 'Standard'),
-      fare: calculateServiceClassFare(
-        segmentFare,
-        baseRouteFare,
-        Number(serviceClass?.fullRouteFare ?? baseRouteFare)
-      ),
-    }))
-    .filter((serviceClass: { name: string; fare: number }) =>
-      serviceClass.name.trim().length > 0 &&
-      Number.isFinite(serviceClass.fare) &&
-      serviceClass.fare >= 0
-    );
-}
-
 function getStartingFare(route: any): number {
-  const classFares = getTicketClassFares(route).map(({ fare }) => fare);
+  const classFares = getServiceClassFares(route).map(({ fare }) => fare);
   return classFares.length > 0 ? Math.min(...classFares) : Number(route?.price || 0);
 }
 
@@ -483,7 +455,7 @@ function SearchContent() {
                   const availableSeats = route.availability?.availableSeats;
                   const rating = route?.operator?.rating ?? route?.operatorInfo?.rating;
                   const reviewCount = route?.operator?.reviewCount ?? route?.operatorInfo?.reviewCount;
-                  const ticketClassFares = getTicketClassFares(route);
+                  const ticketClassFares = getServiceClassFares(route);
                   const startingFare = getStartingFare(route);
 
                   return (

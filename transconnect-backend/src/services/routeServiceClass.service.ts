@@ -6,6 +6,27 @@ export interface ServiceClassInput {
   seatNumbers: string[];
 }
 
+export function normalizeDefaultServiceClassFare<T extends { name: string; fullRouteFare: number }>(
+  serviceClasses: T[],
+  defaultServiceClassName: string | null | undefined,
+  routeFare: number
+): T[] {
+  if (serviceClasses.length === 0 || !Number.isFinite(routeFare) || routeFare <= 0) {
+    return serviceClasses;
+  }
+
+  const defaultClassName = defaultServiceClassName?.trim().toLocaleLowerCase()
+    || (serviceClasses.length === 1 ? serviceClasses[0].name.trim().toLocaleLowerCase() : '');
+
+  if (!defaultClassName) return serviceClasses;
+
+  return serviceClasses.map((serviceClass) =>
+    serviceClass.name.trim().toLocaleLowerCase() === defaultClassName
+      ? { ...serviceClass, fullRouteFare: routeFare }
+      : serviceClass
+  );
+}
+
 export function normalizeServiceClasses(
   input: unknown,
   capacity: number,

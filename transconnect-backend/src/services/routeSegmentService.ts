@@ -5,6 +5,7 @@
 
 import { PrismaClient, Prisma } from '@prisma/client';
 import { hasPlausibleAverageRoadSpeed } from '../utils/routePricing';
+import { normalizeDefaultServiceClassFare } from './routeServiceClass.service';
 
 const prisma = new PrismaClient();
 
@@ -239,12 +240,16 @@ export async function searchRoutesWithSegments(
         baseRouteFare: Number(route.price),
         finalPrice: Number(route.price),
         segments: segmentPrices,
-        serviceClasses: (route.serviceClasses ?? []).map((serviceClass) => ({
-          id: serviceClass.id,
-          name: serviceClass.name,
-          fullRouteFare: serviceClass.fullRouteFare,
-          seatNumbers: serviceClass.seats.map((seat) => seat.seatNumber),
-        })),
+        serviceClasses: normalizeDefaultServiceClassFare(
+          (route.serviceClasses ?? []).map((serviceClass) => ({
+            id: serviceClass.id,
+            name: serviceClass.name,
+            fullRouteFare: serviceClass.fullRouteFare,
+            seatNumbers: serviceClass.seats.map((seat) => seat.seatNumber),
+          })),
+          route.serviceClass,
+          Number(route.price)
+        ),
         departureTime: route.departureTime,
         busInfo: {
           plateNumber: route.bus.plateNumber,

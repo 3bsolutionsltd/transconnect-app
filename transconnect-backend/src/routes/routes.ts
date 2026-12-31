@@ -4,7 +4,11 @@ import { prisma } from '../lib/prisma';
 import { authenticateToken, AuthRequest, isAdmin } from '../middleware/auth';
 import { searchRoutesWithSegments, materializeLegacyViaRoutes, syncStopsFromSegments } from '../services/routeSegmentService';
 import { osrmService } from '../services/osrm.service';
-import { normalizeServiceClasses, replaceServiceClasses } from '../services/routeServiceClass.service';
+import {
+  normalizeDefaultServiceClassFare,
+  normalizeServiceClasses,
+  replaceServiceClasses,
+} from '../services/routeServiceClass.service';
 import { capSegmentFare } from '../utils/routePricing';
 
 const router = Router();
@@ -266,10 +270,19 @@ router.get('/', async (req: Request, res: Response) => {
       });
       const normalizeLocation = (location: string) =>
         location.trim().replace(/\s+/g, ' ').toLowerCase();
-      const directRoutes = candidateDirectRoutes.filter((route) =>
-        normalizeLocation(route.origin) === normalizeLocation(origin as string) &&
-        normalizeLocation(route.destination) === normalizeLocation(destination as string)
-      );
+      const directRoutes = candidateDirectRoutes
+        .filter((route) =>
+          normalizeLocation(route.origin) === normalizeLocation(origin as string) &&
+          normalizeLocation(route.destination) === normalizeLocation(destination as string)
+        )
+        .map((route) => ({
+          ...route,
+          serviceClasses: normalizeDefaultServiceClassFare(
+            route.serviceClasses,
+            route.serviceClass,
+            Number(route.price)
+          ),
+        }));
       console.log('Direct route search found:', directRoutes.length, 'routes');
 
       const directRouteIds = new Set(directRoutes.map((route) => route.id));
@@ -356,6 +369,11 @@ router.get('/', async (req: Request, res: Response) => {
     const routesWithAvailability = routes.map(route => {
       let routeData: any = {
         ...route,
+        serviceClasses: normalizeDefaultServiceClassFare(
+          route.serviceClasses,
+          route.serviceClass,
+          Number(route.price)
+        ),
         // Ensure all time fields are properly formatted as strings
         departureTime: route.departureTime ? String(route.departureTime) : route.departureTime,
         createdAt: route.createdAt ? route.createdAt.toISOString() : null,
@@ -474,6 +492,11 @@ router.get('/:id', async (req: Request, res: Response) => {
     
     const routeWithInfo = {
       ...route,
+      serviceClasses: normalizeDefaultServiceClassFare(
+        route.serviceClasses,
+        route.serviceClass,
+        Number(route.price)
+      ),
       // Ensure all time fields are properly formatted as strings
       departureTime: route.departureTime ? String(route.departureTime) : route.departureTime,
       createdAt: route.createdAt ? route.createdAt.toISOString() : null,

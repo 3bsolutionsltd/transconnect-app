@@ -7,7 +7,10 @@
 
 import { prisma } from '../lib/prisma';
 import { Booking, Route, Payment, PaymentMethod, PaymentStatus } from '@prisma/client';
-import { calculateClassFare } from './routeServiceClass.service';
+import {
+  calculateClassFare,
+  normalizeDefaultServiceClassFare,
+} from './routeServiceClass.service';
 
 export interface TransferServiceClassSnapshot {
   id: string | null;
@@ -103,10 +106,14 @@ export const calculatePriceDifference = async (
       }
     }
 
-    const serviceClasses = await prisma.routeServiceClass.findMany({
-      where: { routeId: toRoute.id },
-      include: { seats: true },
-    });
+    const serviceClasses = normalizeDefaultServiceClassFare(
+      await prisma.routeServiceClass.findMany({
+        where: { routeId: toRoute.id },
+        include: { seats: true },
+      }),
+      toRoute.serviceClass,
+      Number(toRoute.price)
+    );
     const targetClass = toServiceClassId
       ? serviceClasses.find((serviceClass) => serviceClass.id === toServiceClassId)
       : serviceClasses.find(

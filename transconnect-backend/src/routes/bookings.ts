@@ -6,7 +6,10 @@ import { authenticateToken, canAccessAllOperationsBookings, getScopedOperatorIds
 import { body, validationResult } from 'express-validator';
 import QRCode from 'qrcode';
 import { NotificationService } from '../services/notification.service';
-import { calculateClassFare } from '../services/routeServiceClass.service';
+import {
+  calculateClassFare,
+  normalizeDefaultServiceClassFare,
+} from '../services/routeServiceClass.service';
 import { BookingLegInput, createReturnBookingOrder } from '../services/booking-order.service';
 import {
   calculateOnlineHoldDeadline,
@@ -1390,8 +1393,13 @@ router.post('/', [
       });
     }
 
-    const serviceClasses = (route.serviceClasses ?? []).length > 0
-      ? route.serviceClasses.map((serviceClass) => ({
+    const normalizedServiceClasses = normalizeDefaultServiceClassFare(
+      route.serviceClasses ?? [],
+      route.serviceClass,
+      Number(route.price)
+    );
+    const serviceClasses = normalizedServiceClasses.length > 0
+      ? normalizedServiceClasses.map((serviceClass) => ({
           id: serviceClass.id,
           name: serviceClass.name,
           fullRouteFare: serviceClass.fullRouteFare,

@@ -1,5 +1,6 @@
 import {
   calculateClassFare,
+  normalizeDefaultServiceClassFare,
   normalizeServiceClasses,
 } from '../services/routeServiceClass.service';
 import { hasPlausibleAverageRoadSpeed } from '../utils/routePricing';
@@ -40,6 +41,23 @@ describe('route service classes', () => {
 
   it('scales a partial-route fare proportionally to the selected class fare', () => {
     expect(calculateClassFare(12000, 30000, 45000)).toBe(18000);
+  });
+
+  it('uses the route fare for its default class when stored class pricing is inconsistent', () => {
+    const serviceClasses = normalizeDefaultServiceClassFare(
+      [
+        { id: 'standard', name: 'Standard', fullRouteFare: 18000 },
+        { id: 'vip', name: 'VIP', fullRouteFare: 240000 },
+      ],
+      'Standard',
+      180000
+    );
+
+    expect(serviceClasses).toEqual([
+      { id: 'standard', name: 'Standard', fullRouteFare: 180000 },
+      { id: 'vip', name: 'VIP', fullRouteFare: 240000 },
+    ]);
+    expect(calculateClassFare(180000, 180000, serviceClasses[0].fullRouteFare)).toBe(180000);
   });
 
   it('rejects legacy routes whose configured duration implies impossible bus speeds', () => {
